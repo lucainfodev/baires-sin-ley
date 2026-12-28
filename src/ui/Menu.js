@@ -1,14 +1,14 @@
 /**
- * Start Screen ("BAIRES: SIN LEY" -> JUGAR) and Endgame Overlays ("BAJADO" / "EN CANA")
- * with instant restart.
+ * Start Menu ("BAIRES: SIN LEY"), Pause/Settings Menu (Quality, Time, Weather, Audio, FPS),
+ * and Endgame Overlays ("BAJADO" / "EN CANA").
  */
 export class Menu {
-  constructor(uiRoot, onStart, onRestart) {
+  constructor(uiRoot, callbacks) {
     this.uiRoot = uiRoot;
-    this.onStart = onStart;
-    this.onRestart = onRestart;
+    this.cb = callbacks;
 
     this._buildStartMenu();
+    this._buildPauseMenu();
     this._buildEndMenu();
   }
 
@@ -17,21 +17,21 @@ export class Menu {
     this.startOverlay.className = 'menu-overlay';
     this.startOverlay.innerHTML = `
       <div class="menu-card">
-        <div class="menu-kicker">BUENOS AIRES · RÍO DE LA PLATA · 2001</div>
+        <div class="menu-kicker">BUENOS AIRES · RÍO DE LA PLATA · 2001 · EDICIÓN 2.0</div>
         <div class="menu-title">BAIRES: <span>SIN LEY</span></div>
         <p class="menu-desc">
-          Noche cerrada en la ciudad. El Ruso te espera en el taller con cuatro laburos pesados:
-          entregas al Puerto, autos calientes frente al Obelisco, ajustes en el Sur y fuga por la Dársena.
+          Ciudad viva porteña: Colectivos Línea 60, semáforos, SUBTE, puestos de diarios,
+          Chapa y Pintura en Taller El Ruso, Modo Taxista, Nitro, Radio Porteña y 4 misiones pesadas.
         </p>
         <div class="menu-controls">
           <div><b>WASD</b> Caminar / Manejar</div>
-          <div><b>MOUSE / Q</b> Girar cámara</div>
-          <div><b>SHIFT</b> Correr</div>
+          <div><b>SHIFT</b> Correr / Nitro en auto</div>
           <div><b>ESPACIO</b> Saltar / Derrapar</div>
           <div><b>F / E</b> Entrar o salir del auto</div>
-          <div><b>CLICK IZQ</b> Disparar</div>
-          <div><b>1 / 2</b> Pistola 9mm / Subfusil</div>
-          <div><b>MINIMAPA</b> Seguí el marcador</div>
+          <div><b>R / H</b> Radio Porteña / Bocina</div>
+          <div><b>T / G / U</b> Taxi / Taller El Ruso</div>
+          <div><b>CLICK / 1-2</b> Disparar / Arma</div>
+          <div><b>ESC / M</b> Ajustes y Calidad / Mute</div>
         </div>
         <button class="menu-btn" id="btn-play">JUGAR</button>
       </div>
@@ -40,8 +40,105 @@ export class Menu {
 
     this.startOverlay.querySelector('#btn-play').addEventListener('click', () => {
       this.hideAll();
-      if (this.onStart) this.onStart();
+      if (this.cb.onStart) this.cb.onStart();
     });
+  }
+
+  _buildPauseMenu() {
+    this.pauseOverlay = document.createElement('div');
+    this.pauseOverlay.className = 'menu-overlay hidden';
+    this.pauseOverlay.innerHTML = `
+      <div class="menu-card settings-card">
+        <div class="menu-kicker">PAUSA · RENDIMIENTO Y AMBIENTACIÓN</div>
+        <div class="menu-title" style="font-size:34px">AJUSTES <span>GRÁFICOS</span></div>
+
+        <div class="settings-group">
+          <label>CALIDAD GRÁFICA (FPS)</label>
+          <div class="settings-pills" data-group="quality">
+            <button class="pill-btn" data-val="low">BAJA</button>
+            <button class="pill-btn active" data-val="medium">MEDIA</button>
+            <button class="pill-btn" data-val="high">ALTA</button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <label>HORARIO PORTEÑO</label>
+          <div class="settings-pills" data-group="time">
+            <button class="pill-btn active" data-val="auto">AUTO</button>
+            <button class="pill-btn" data-val="sunset">ATARDECER</button>
+            <button class="pill-btn" data-val="night">NOCHE</button>
+            <button class="pill-btn" data-val="dawn">MADRUGADA</button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <label>CLIMA</label>
+          <div class="settings-pills" data-group="weather">
+            <button class="pill-btn active" data-val="auto">AUTO</button>
+            <button class="pill-btn" data-val="clear">SECO</button>
+            <button class="pill-btn" data-val="rain">LLOVIZNA</button>
+            <button class="pill-btn" data-val="fog">NIEBLA</button>
+          </div>
+        </div>
+
+        <div class="settings-toggles">
+          <button class="pill-btn" id="btn-toggle-fps">CONTADOR FPS: OFF</button>
+          <button class="pill-btn" id="btn-toggle-mute">AUDIO: ACTIVO (M)</button>
+        </div>
+
+        <button class="menu-btn" id="btn-resume">REANUDAR</button>
+      </div>
+    `;
+    this.uiRoot.appendChild(this.pauseOverlay);
+
+    // Wire pill option groups
+    this.pauseOverlay.querySelectorAll('.settings-pills').forEach((container) => {
+      const group = container.dataset.group;
+      container.querySelectorAll('.pill-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          container.querySelectorAll('.pill-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          const val = btn.dataset.val;
+          if (group === 'quality' && this.cb.onQualityChange) this.cb.onQualityChange(val);
+          if (group === 'time' && this.cb.onTimeChange) this.cb.onTimeChange(val);
+          if (group === 'weather' && this.cb.onWeatherChange) this.cb.onWeatherChange(val);
+        });
+      });
+    });
+
+    this.btnFps = this.pauseOverlay.querySelector('#btn-toggle-fps');
+    this.btnMute = this.pauseOverlay.querySelector('#btn-toggle-mute');
+
+    this.btnFps.addEventListener('click', () => {
+      if (this.cb.onToggleFps) {
+        const visible = this.cb.onToggleFps();
+        this.btnFps.textContent = `CONTADOR FPS: ${visible ? 'ON' : 'OFF'}`;
+        this.btnFps.classList.toggle('active', visible);
+      }
+    });
+
+    this.btnMute.addEventListener('click', () => {
+      if (this.cb.onToggleMute) {
+        const muted = this.cb.onToggleMute();
+        this.syncMuteLabel(muted);
+      }
+    });
+
+    this.pauseOverlay.querySelector('#btn-resume').addEventListener('click', () => {
+      if (this.cb.onResume) this.cb.onResume();
+    });
+  }
+
+  syncMuteLabel(muted) {
+    this.btnMute.textContent = muted ? 'AUDIO: SILENCIADO (M)' : 'AUDIO: ACTIVO (M)';
+    this.btnMute.classList.toggle('active', muted);
+  }
+
+  showPause(muted) {
+    this.syncMuteLabel(muted);
+    this.startOverlay.classList.add('hidden');
+    this.endOverlay.classList.add('hidden');
+    this.pauseOverlay.classList.remove('hidden');
   }
 
   _buildEndMenu() {
@@ -71,7 +168,7 @@ export class Menu {
 
     this.endOverlay.querySelector('#btn-retry').addEventListener('click', () => {
       this.hideAll();
-      if (this.onRestart) this.onRestart();
+      if (this.cb.onRestart) this.cb.onRestart();
     });
   }
 
@@ -86,11 +183,13 @@ export class Menu {
     this.endMissions.textContent = `MISIONES: ${missionsCompleted}/4`;
 
     this.startOverlay.classList.add('hidden');
+    this.pauseOverlay.classList.add('hidden');
     this.endOverlay.classList.remove('hidden');
   }
 
   hideAll() {
     this.startOverlay.classList.add('hidden');
+    this.pauseOverlay.classList.add('hidden');
     this.endOverlay.classList.add('hidden');
   }
 }

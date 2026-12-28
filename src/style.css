@@ -181,15 +181,112 @@ html, body {
   to { color: #ff4747; }
 }
 
-/* Top-Left Mission Info & Timer */
+/* Top-Left Mission Info, Atmosphere, Settings & FPS */
 .hud-top-left {
   position: absolute;
   top: 18px;
   left: 22px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-width: 340px;
+  gap: 5px;
+  max-width: 380px;
+}
+
+.hud-top-left-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hud-settings-btn {
+  pointer-events: auto;
+  background: rgba(12, 16, 24, 0.84);
+  border: 1px solid #3c4a60;
+  color: #dbe4f2;
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  cursor: pointer;
+  letter-spacing: 0.5px;
+}
+
+.hud-settings-btn:hover {
+  border-color: #f2c14e;
+  color: #f2c14e;
+}
+
+.hud-atmosphere-tag {
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  color: #8eb2d9;
+  letter-spacing: 1px;
+  text-shadow: 1px 1px 0 #000;
+}
+
+.hud-fps {
+  display: none;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #5cd67d;
+  text-shadow: 1px 1px 0 #000;
+}
+
+.hud-fps.visible {
+  display: block;
+}
+
+.hud-mission-meta {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.hud-mission-dist {
+  font-family: 'Courier New', monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: #4dd2ff;
+  display: none;
+}
+
+.hud-mission-dist.visible {
+  display: inline;
+}
+
+/* Radio Porteña GTA III Classic Banner */
+.hud-radio-banner {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(8, 11, 18, 0.86);
+  border-top: 3px solid #f2c14e;
+  border-bottom: 1px solid #2b3545;
+  padding: 8px 24px;
+  text-align: center;
+  display: none;
+}
+
+.hud-radio-banner.visible {
+  display: block;
+}
+
+.hud-radio-name {
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  color: #f2c14e;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.hud-radio-freq {
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  color: #b7c8de;
+  margin-top: 2px;
 }
 
 .hud-district {
@@ -320,8 +417,16 @@ html, body {
   color: #9ba5b5;
 }
 
+.hud-veh-bar-label {
+  margin-top: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #8f9db0;
+}
+
 .hud-veh-hp-track {
-  margin-top: 5px;
+  margin-top: 2px;
   width: 100%;
   height: 7px;
   background: #141820;
@@ -331,6 +436,12 @@ html, body {
 .hud-veh-hp-fill {
   height: 100%;
   background: #5cd67d;
+  width: 100%;
+}
+
+.hud-veh-nitro-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2794ff 0%, #5cf0ff 100%);
   width: 100%;
 }
 
@@ -600,4 +711,56 @@ html, body {
   display: flex;
   justify-content: center;
   gap: 24px;
+}
+
+/* Settings / Pause Controls */
+.settings-group {
+  margin-top: 16px;
+}
+
+.settings-group label {
+  display: block;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: #9cb2cc;
+  margin-bottom: 6px;
+}
+
+.settings-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-toggles {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.pill-btn {
+  flex: 1;
+  min-width: 82px;
+  padding: 9px 10px;
+  background: #141a24;
+  border: 1px solid #303d52;
+  color: #cfd8e5;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  cursor: pointer;
+}
+
+.pill-btn:hover {
+  border-color: #f2c14e;
+}
+
+.pill-btn.active {
+  background: #f2c14e;
+  color: #090c12;
+  border-color: #000;
 }

@@ -1,7 +1,12 @@
+import { RADIO_STATIONS } from '../config/constants.js';
+
 /**
- * 100% Procedural Web Audio API synthesizer for BAIRES: SIN LEY.
- * Unlocked on clicking "JUGAR". Generates engine hum, tire drift screech,
- * gunshots, crashes, explosions, police sirens, and mission chimes.
+ * 100% Procedural Web Audio API Synthesizer for BAIRES: SIN LEY v2.0.
+ * Features:
+ * - Master volume + Mute toggle (key M)
+ * - Dynamic engine rumble, tire drift screech, nitro turbo jet, dual-tone/air horn (H)
+ * - 3 Procedural Porteño Radio Stations (Tango Noir 98.3, Rock Nacional 101.5, Ritmo 2001 104.9)
+ * - Gunshots, crashes, explosions, police sirens, garage service, pickup & mission chimes
  */
 export class AudioManager {
   constructor() {
@@ -9,18 +14,25 @@ export class AudioManager {
     this.master = null;
     this.noiseBuffer = null;
 
+    this.muted = false;
+    this.masterVolume = 0.36;
+
     // Continuous nodes
     this.engineOsc = null;
     this.engineSub = null;
     this.engineFilter = null;
     this.engineGain = null;
 
-    this.skidSource = null;
     this.skidGain = null;
-
+    this.nitroGain = null;
     this.sirenOsc = null;
     this.sirenGain = null;
     this.sirenTime = 0;
+
+    // Procedural Radio Porteña state
+    this.radioStationIdx = 1; // Defaults to Tango Noir 98.3 when entering a car
+    this.radioBeatTimer = 0;
+    this.radioStep = 0;
 
     this.unlocked = false;
   }
@@ -38,10 +50,9 @@ export class AudioManager {
 
     this.ctx = new AudioCtx();
     this.master = this.ctx.createGain();
-    this.master.gain.value = 0.36;
+    this.master.gain.value = this.muted ? 0 : this.masterVolume;
     this.master.connect(this.ctx.destination);
 
-    // Pre-generate 2s white noise buffer for gunfire, tires, explosions
     const sampleRate = this.ctx.sampleRate;
     this.noiseBuffer = this.ctx.createBuffer(1, sampleRate * 2, sampleRate);
     const data = this.noiseBuffer.getChannelData(0);
@@ -53,10 +64,30 @@ export class AudioManager {
     this.unlocked = true;
   }
 
+  toggleMute() {
+    this.muted = !this.muted;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.ctx.currentTime, 0.04);
+    }
+    return this.muted;
+  }
+
+  cycleRadioStation() {
+    this.radioStationIdx = (this.radioStationIdx + 1) % RADIO_STATIONS.length;
+    this.radioStep = 0;
+    this.radioBeatTimer = 0;
+    this.playBeep(520 + this.radioStationIdx * 70, 0.07);
+    return RADIO_STATIONS[this.radioStationIdx];
+  }
+
+  getCurrentStation() {
+    return RADIO_STATIONS[this.radioStationIdx];
+  }
+
   _initContinuousLoops() {
     const ctx = this.ctx;
 
-    // 1. Engine rumble (sawtooth + sub triangle through warm lowpass)
+    // 1. Engine rumble
     this.engineFilter = ctx.createBiquadFilter();
     this.engineFilter.type = 'lowpass';
     this.engineFilter.frequency.value = 180;
@@ -80,7 +111,7 @@ export class AudioManager {
     this.engineOsc.start();
     this.engineSub.start();
 
-    // 2. Tire drift screech (bandpass filtered noise)
+    // 2. Tire drift screech
     const skidFilter = ctx.createBiquadFilter();
     skidFilter.type = 'bandpass';
     skidFilter.frequency.value = 1150;
@@ -89,18 +120,35 @@ export class AudioManager {
     this.skidGain = ctx.createGain();
     this.skidGain.gain.value = 0.0;
 
-    this.skidSource = ctx.createBufferSource();
-    this.skidSource.buffer = this.noiseBuffer;
-    this.skidSource.loop = true;
-    this.skidSource.connect(skidFilter);
+    const skidSrc = ctx.createBufferSource();
+    skidSrc.buffer = this.noiseBuffer;
+    skidSrc.loop = true;
+    skidSrc.connect(skidFilter);
     skidFilter.connect(this.skidGain);
     this.skidGain.connect(this.master);
-    this.skidSource.start();
+    skidSrc.start();
 
-    // 3. Police siren (two-tone Argentine patrol wail)
+    // 3. Nitro turbo boost whoosh
+    const nitroFilter = ctx.createBiquadFilter();
+    nitroFilter.type = 'bandpass';
+    nitroFilter.frequency.value = 620;
+    nitroFilter.Q.value = 1.6;
+
+    this.nitroGain = ctx.createGain();
+    this.nitroGain.gain.value = 0.0;
+
+    const nitroSrc = ctx.createBufferSource();
+    nitroSrc.buffer = this.noiseBuffer;
+    nitroSrc.loop = true;
+    nitroSrc.connect(nitroFilter);
+    nitroFilter.connect(this.nitroGain);
+    this.nitroGain.connect(this.master);
+    nitroSrc.start();
+
+    // 4. Police siren hi-lo
     const sirenFilter = ctx.createBiquadFilter();
     sirenFilter.type = 'lowpass';
-    sirenFilter.frequency.value = 1800;
+    sirenFilter.frequency.value = 1750;
 
     this.sirenGain = ctx.createGain();
     this.sirenGain.gain.value = 0.0;
@@ -114,35 +162,138 @@ export class AudioManager {
     this.sirenOsc.start();
   }
 
-  updateContinuous(dt, inVehicle, speed, isDrifting, sirenActive) {
+  updateContinuous(dt, inVehicle, speed, isDrifting, isNitro, sirenActive) {
     if (!this.unlocked || !this.ctx) return;
     const now = this.ctx.currentTime;
 
-    // Engine hum
     if (inVehicle) {
       const absSpd = Math.abs(speed);
-      const pitch = 46 + Math.min(115, absSpd * 2.9);
+      const pitch = 46 + Math.min(125, absSpd * 3.0) + (isNitro ? 24 : 0);
       this.engineOsc.frequency.setTargetAtTime(pitch, now, 0.05);
       this.engineSub.frequency.setTargetAtTime(pitch * 0.5, now, 0.05);
-      this.engineFilter.frequency.setTargetAtTime(170 + absSpd * 14, now, 0.06);
-      this.engineGain.gain.setTargetAtTime(0.14 + Math.min(0.12, absSpd * 0.004), now, 0.06);
+      this.engineFilter.frequency.setTargetAtTime(170 + absSpd * 15, now, 0.06);
+      this.engineGain.gain.setTargetAtTime(0.13 + Math.min(0.12, absSpd * 0.004), now, 0.06);
+
+      // Step procedural Radio Porteña when inside any vehicle
+      this._updateRadioStep(dt);
     } else {
       this.engineGain.gain.setTargetAtTime(0.0, now, 0.08);
     }
 
-    // Tire skid
-    const targetSkid = inVehicle && isDrifting ? 0.14 : 0.0;
-    this.skidGain.gain.setTargetAtTime(targetSkid, now, 0.05);
+    this.skidGain.gain.setTargetAtTime(inVehicle && isDrifting ? 0.13 : 0.0, now, 0.05);
+    this.nitroGain.gain.setTargetAtTime(inVehicle && isNitro ? 0.2 : 0.0, now, 0.06);
 
-    // Police siren hi-lo
     if (sirenActive) {
       this.sirenTime += dt;
       const hi = Math.floor(this.sirenTime * 2.6) % 2 === 0;
       this.sirenOsc.frequency.setTargetAtTime(hi ? 780 : 585, now, 0.025);
-      this.sirenGain.gain.setTargetAtTime(0.085, now, 0.12);
+      this.sirenGain.gain.setTargetAtTime(0.08, now, 0.12);
     } else {
       this.sirenGain.gain.setTargetAtTime(0.0, now, 0.12);
     }
+  }
+
+  _updateRadioStep(dt) {
+    const station = RADIO_STATIONS[this.radioStationIdx];
+    if (!station || station.genre === 'off' || this.muted) return;
+
+    const stepDur = station.genre === 'tango' ? 0.3 : station.genre === 'rock' ? 0.2 : 0.22;
+    this.radioBeatTimer += dt;
+    if (this.radioBeatTimer < stepDur) return;
+    this.radioBeatTimer -= stepDur;
+
+    const step = this.radioStep++ % 16;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const playTone = (freq, type, dur, vol, cutoff = 1200) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = cutoff;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    };
+
+    if (station.genre === 'tango') {
+      // Marcato Tango bass + melancholic minor bandoneón melody (C minor)
+      const bass = [130.8, 0, 155.6, 196.0, 174.6, 0, 196.0, 146.8, 130.8, 0, 196.0, 155.6, 146.8, 0, 123.5, 196.0];
+      const lead = [523.3, 0, 466.2, 392.0, 349.2, 0, 392.0, 0, 523.3, 587.3, 622.3, 0, 587.3, 493.9, 523.3, 0];
+      if (bass[step]) playTone(bass[step], 'triangle', 0.22, 0.075, 420);
+      if (lead[step]) playTone(lead[step], 'sawtooth', 0.26, 0.042, 950);
+    } else if (station.genre === 'rock') {
+      // Driving 2001 Rock Nacional bass + gritty chord stabs (E minor)
+      const bass = [82.4, 82.4, 98.0, 82.4, 130.8, 130.8, 110.0, 130.8, 98.0, 98.0, 110.0, 98.0, 146.8, 146.8, 123.5, 110.0];
+      const lead = [329.6, 0, 392.0, 0, 523.3, 0, 493.9, 392.0, 392.0, 0, 440.0, 0, 587.3, 0, 493.9, 0];
+      playTone(bass[step], 'sawtooth', 0.16, 0.068, 520);
+      if (lead[step]) playTone(lead[step], 'square', 0.17, 0.032, 1300);
+    } else if (station.genre === 'cumbia') {
+      // Classic syncopated 2001 cumbia synth keyboard + bouncy bass
+      const bass = [110.0, 0, 164.8, 130.8, 110.0, 0, 164.8, 130.8, 98.0, 0, 146.8, 123.5, 98.0, 0, 146.8, 123.5];
+      const lead = [440.0, 523.3, 659.3, 0, 587.3, 523.3, 440.0, 0, 392.0, 493.9, 587.3, 0, 523.3, 493.9, 392.0, 0];
+      if (bass[step]) playTone(bass[step], 'triangle', 0.18, 0.08, 450);
+      if (lead[step]) playTone(lead[step], 'square', 0.14, 0.036, 1750);
+    }
+  }
+
+  playHorn(isHeavy = false, volume = 0.85) {
+    if (!this.unlocked || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const freqs = isHeavy ? [165, 208] : [370, 466];
+    for (const f of freqs) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = isHeavy ? 680 : 1400;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14 * volume, now);
+      g.gain.setValueAtTime(0.14 * volume, now + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    }
+  }
+
+  playGarageService() {
+    if (!this.unlocked || !this.ctx) return;
+    // Pneumatic wrench + spray hiss
+    this.playBeep(520, 0.12);
+    setTimeout(() => this.playBeep(780, 0.18), 110);
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filt = ctx.createBiquadFilter();
+    filt.type = 'highpass';
+    filt.frequency.value = 1800;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(this.master);
+    src.start(now);
+    src.stop(now + 0.48);
+  }
+
+  playPickup() {
+    if (!this.unlocked || !this.ctx) return;
+    this.playBeep(660, 0.1);
+    setTimeout(() => this.playBeep(990, 0.16), 80);
   }
 
   playGunshot(isSmg = false, volume = 1.0) {
@@ -150,10 +301,8 @@ export class AudioManager {
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
-    // Crisp filtered noise crack
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.value = isSmg ? 1500 : 1050;
@@ -169,7 +318,6 @@ export class AudioManager {
     src.start(now);
     src.stop(now + 0.18);
 
-    // Punchy low-end kick
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(isSmg ? 210 : 170, now);

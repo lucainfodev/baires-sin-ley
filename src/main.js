@@ -1,4 +1,5 @@
 import './style.css';
+import { GAME_STATES } from './config/constants.js';
 import { Engine } from './core/Engine.js';
 import { InputManager } from './core/InputManager.js';
 import { AudioManager } from './core/AudioManager.js';
@@ -12,20 +13,23 @@ import { TrafficManager } from './entities/TrafficManager.js';
 import { PoliceAI } from './entities/PoliceAI.js';
 import { WeaponSystem } from './gameplay/WeaponSystem.js';
 import { MissionManager } from './gameplay/MissionManager.js';
+import { WorldActivities } from './gameplay/WorldActivities.js';
 import { HUD } from './ui/HUD.js';
 import { Menu } from './ui/Menu.js';
 
 /**
- * BAIRES: SIN LEY — Main Entrypoint & Fixed-Clamped DeltaTime Game Loop.
+ * BAIRES: SIN LEY v2.0 — Main Entrypoint & Strict 4-State Game Loop
+ * (MENU, PLAYING, PAUSED, GAME_OVER) with capped deltaTime.
  */
 class Game {
   constructor() {
     this.container = document.getElementById('game-container');
     this.uiRoot = document.getElementById('ui-root');
 
-    this.state = 'menu'; // 'menu' | 'playing' | 'ended'
+    this.state = GAME_STATES.MENU;
     this.elapsed = 0;
     this.lastTime = performance.now();
+    this.showFps = false;
 
     // 1. Core & World
     this.engine = new Engine(this.container);
@@ -45,8 +49,8 @@ class Game {
     this.police = new PoliceAI(this.engine.scene, this.vehicles);
     this.weapons = new WeaponSystem(this.engine.scene);
 
-    // 3. UI
-    this.hud = new HUD(this.uiRoot, this.minimapData);
+    // 3. UI & World Activities
+    this.hud = new HUD(this.uiRoot, this.minimapData, () => this.togglePause());
     this.missions = new MissionManager(
       this.engine.scene,
       this.audio,
@@ -55,50 +59,73 @@ class Game {
       this.npcManager,
       this.vehicles
     );
-    this.menu = new Menu(
-      this.uiRoot,
-      () => this.startGame(),
-      () => this.restartAfterEnd()
+    this.activities = new WorldActivities(
+      this.engine.scene,
+      this.audio,
+      this.hud,
+      this.police
     );
+    this.menu = new Menu(this.uiRoot, {
+      onStart: () => this.startGame(),
+      onRestart: () => this.restartAfterEnd(),
+      onResume: () => this.resumeGame(),
+      onQualityChange: (q) => {
+        const preset = this.engine.applyQuality(q);
+        this.city.setQualityRainRatio(preset.rainRatio);
+      },
+      onTimeChange: (t) => this.engine.setTimeMode(t),
+      onWeatherChange: (w) => this.engine.setWeatherMode(w),
+      onToggleFps: () => {
+        this.showFps = !this.showFps;
+        this.hud.setFpsVisible(this.showFps);
+        return this.showFps;
+      },
+      onToggleMute: () => this.audio.toggleMute()
+    });
 
-    // Populate initial city atmosphere for the live Menu background
+    // Global ESC (Pause/Settings) & M (Mute) shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape') {
+        if (this.state === GAME_STATES.PLAYING) {
+          this.pauseGame();
+        } else if (this.state === GAME_STATES.PAUSED) {
+          this.resumeGame();
+        }
+      } else if (e.code === 'KeyM' && (this.state === GAME_STATES.PLAYING || this.state === GAME_STATES.PAUSED)) {
+        const muted = this.audio.toggleMute();
+        this.menu.syncMuteLabel(muted);
+      }
+    });
+
     this._spawnGarageFleet();
     this.traffic.spawnInitialTraffic();
     this.npcManager.spawnInitialCivilians();
 
-    // Start render loop
     this._loop = this._loop.bind(this);
     requestAnimationFrame(this._loop);
   }
 
-  /**
-   * Spawns iconic Argentine vehicles around Taller El Ruso & key districts so the player
-   * always has immediate access to Taxi, Sedán, Camioneta, Deportivo, and Patrullero.
-   */
   _spawnGarageFleet() {
     const gx = LANDMARKS.GARAGE.x;
     const gz = LANDMARKS.GARAGE.z;
 
     const presets = [
-      // Right outside Taller El Ruso for Mission 1 & quick test drive
       { type: 'taxi', x: gx - 8, z: gz + 20, yaw: Math.PI / 2 },
       { type: 'sedan', x: gx + 9, z: gz + 20, yaw: -Math.PI / 2 },
       { type: 'pickup', x: gx - 12, z: gz + 8, yaw: 0 },
-      // Parked Deportivo near Plaza Porteña & Patrullero near Centro
       { type: 'sport', x: -116, z: -80, yaw: Math.PI / 2, color: 0x1c54b8 },
       { type: 'police', x: -64, z: 0, yaw: Math.PI / 2 },
       { type: 'pickup', x: 244, z: 62, yaw: Math.PI }
     ];
 
     for (const p of presets) {
-      const v = new Vehicle(this.engine.scene, p.type, p.x, p.z, p.yaw, p.color);
-      this.vehicles.push(v);
+      this.vehicles.push(new Vehicle(this.engine.scene, p.type, p.x, p.z, p.yaw, p.color));
     }
   }
 
   startGame() {
     this.audio.unlock();
-    this.state = 'playing';
+    this.state = GAME_STATES.PLAYING;
     this.input.setEnabled(true);
     this.hud.setVisible(true);
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
@@ -106,17 +133,37 @@ class Game {
     this.missions.startCampaign();
   }
 
+  pauseGame() {
+    if (this.state !== GAME_STATES.PLAYING) return;
+    this.state = GAME_STATES.PAUSED;
+    this.input.setEnabled(false);
+    this.audio.updateContinuous(0.016, false, 0, false, false, false);
+    this.menu.showPause(this.audio.muted);
+  }
+
+  resumeGame() {
+    if (this.state !== GAME_STATES.PAUSED) return;
+    this.menu.hideAll();
+    this.state = GAME_STATES.PLAYING;
+    this.input.setEnabled(true);
+    this.lastTime = performance.now();
+  }
+
+  togglePause() {
+    if (this.state === GAME_STATES.PLAYING) this.pauseGame();
+    else if (this.state === GAME_STATES.PAUSED) this.resumeGame();
+  }
+
   restartAfterEnd() {
     this.audio.unlock();
-    this.state = 'playing';
+    this.state = GAME_STATES.PLAYING;
     this.input.setEnabled(true);
     this.hud.setVisible(true);
 
-    // Respawn player at Taller El Ruso keeping campaign progress on current mission
     this.police.reset();
+    this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
 
-    // Ensure a fresh Taxi is always parked near the garage on respawn
     const hasNearbyTaxi = this.vehicles.some(
       (v) => !v.exploded && Math.hypot(v.x - LANDMARKS.GARAGE.x, v.z - (LANDMARKS.GARAGE.z + 20)) < 24
     );
@@ -130,18 +177,19 @@ class Game {
   }
 
   _triggerEnd(type) {
-    if (this.state !== 'playing') return;
-    this.state = 'ended';
+    if (this.state !== GAME_STATES.PLAYING) return;
+    this.state = GAME_STATES.GAME_OVER;
     this.input.setEnabled(false);
     this.hud.setVisible(false);
-    this.audio.updateContinuous(0.016, false, 0, false, false);
+    this.activities.stopTaxiMode();
+    this.audio.updateContinuous(0.016, false, 0, false, false, false);
     this.audio.playMissionFail();
     this.menu.showEnd(type, this.player.money, this.missions.missionsCompleted);
   }
 
   _findClosestEnterableVehicle() {
     let best = null;
-    let bestDist = 4.6;
+    let bestDist = 5.4;
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (v.exploded) continue;
@@ -160,7 +208,6 @@ class Game {
       this.engine.addScreenShake(1.4, 0.7);
       this.engine.triggerFlashLight(vehicle.x, 3.0, vehicle.z, 0xff7b24, 16.0, 0.45);
       this.npcManager.alertPanic(vehicle.x, vehicle.z, 55);
-      // If player is inside or standing right next to exploding vehicle, deal fatal/heavy damage
       const dist = Math.hypot(this.player.x - vehicle.x, this.player.z - vehicle.z);
       if (this.player.inVehicle === vehicle) {
         this.player.exitVehicle(this.collisions);
@@ -180,6 +227,9 @@ class Game {
     const player = this.player;
     const input = this.input;
 
+    // Atmosphere & Weather progression
+    this.engine.updateAtmosphere(dt);
+
     // 1. Weapon switching (1 = Pistola 9mm, 2 = Subfusil FMK-3)
     if (input.wasPressed('Digit1')) this.weapons.switchWeapon('pistol', player);
     if (input.wasPressed('Digit2')) this.weapons.switchWeapon('smg', player);
@@ -190,7 +240,6 @@ class Game {
       if (player.inVehicle) {
         player.exitVehicle(this.collisions);
       } else if (nearbyVehicle) {
-        // Stealing a police car or hijacking near cops raises Wanted Stars!
         const wasPoliceOrTraffic = nearbyVehicle.isPolice || nearbyVehicle.isTraffic;
         if (nearbyVehicle.isPolice) {
           this.police.addCrime(2);
@@ -199,10 +248,27 @@ class Game {
         }
         player.enterVehicle(nearbyVehicle);
         this.audio.playBeep(420, 0.08);
+        this.hud.showRadioBanner(this.audio.getCurrentStation());
       }
     }
 
-    // 3. Player Shooting (on foot, Left Click)
+    // 3. In-Vehicle Quick Actions: Radio (R), Horn (H), Taxi Mode (T), Taller Services (G / U)
+    if (player.inVehicle && !player.inVehicle.exploded) {
+      if (input.wasPressed('KeyR')) {
+        const station = this.audio.cycleRadioStation();
+        this.hud.showRadioBanner(station);
+      }
+      if (input.wasPressed('KeyH')) {
+        const isHeavy = player.inVehicle.type === 'colectivo' || player.inVehicle.type === 'pickup';
+        this.audio.playHorn(isHeavy, 0.9);
+      }
+      if (input.wasPressed('KeyT')) {
+        this.activities.toggleTaxiMode(player, this.missions.state === 'active');
+      }
+      this.activities.handleGarageKeys(input, player);
+    }
+
+    // 4. Player Shooting (on foot, Left Click)
     if (!player.inVehicle && player.alive) {
       const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
       if (wantsShoot) {
@@ -218,9 +284,7 @@ class Game {
             this.npcManager.alertPanic(player.x, player.z, 42);
             if (hitType === 'npc' && target) {
               const killed = target.takeDamage(dmg);
-              if (!target.isHostile && killed) {
-                this.police.addCrime(1);
-              }
+              if (!target.isHostile && killed) this.police.addCrime(1);
             } else if (hitType === 'vehicle' && target) {
               target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'));
               if (target.isPolice) this.police.addCrime(1);
@@ -237,7 +301,7 @@ class Game {
       }
     }
 
-    // 4. Update Player & Active Driven Vehicle
+    // 5. Driven Vehicle Physics (including Nitro boost with Shift!)
     if (player.inVehicle && !player.inVehicle.exploded) {
       let throttle = 0;
       let steer = 0;
@@ -246,35 +310,36 @@ class Game {
       if (input.isDown('KeyD') || input.isDown('ArrowRight')) steer += 1;
       if (input.isDown('KeyA') || input.isDown('ArrowLeft')) steer -= 1;
       const handbrake = input.isDown('Space');
+      const nitro = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
 
       player.inVehicle.updatePhysics(
         dt,
-        { throttle, steer, handbrake },
+        { throttle, steer, handbrake, nitro },
         this.collisions,
         (v, evt, spd) => this._handleVehicleCrash(v, evt, spd)
       );
     }
 
-    // Update parked/idle vehicles' FX & rolling friction
+    // Idle vehicles
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (v === player.inVehicle || v.isTraffic) continue;
       if (this.police.units.some((u) => u.vehicle === v)) continue;
       v.updatePhysics(
         dt,
-        { throttle: 0, steer: 0, handbrake: Math.abs(v.speed) < 1.5 },
+        { throttle: 0, steer: 0, handbrake: Math.abs(v.speed) < 1.5, nitro: false },
         this.collisions,
         (veh, evt, spd) => this._handleVehicleCrash(veh, evt, spd)
       );
     }
 
-    // 5. Traffic & Police AI
-    this.traffic.update(dt, player, this.collisions);
+    // 6. Traffic (obeying live signals & honking!) & Police AI
+    this.traffic.update(dt, player, this.collisions, this.city.getSignalAxisState(), this.audio);
     const policeStatus = this.police.update(dt, player, this.collisions, (v, evt, spd) =>
       this._handleVehicleCrash(v, evt, spd)
     );
 
-    // 6. Vehicle-vs-Vehicle elastic collisions
+    // 7. Vehicle-vs-Vehicle collisions
     for (let i = 0; i < this.vehicles.length; i++) {
       for (let j = i + 1; j < this.vehicles.length; j++) {
         Vehicle.resolveVehiclePair(this.vehicles[i], this.vehicles[j], (v, evt, spd) =>
@@ -283,18 +348,14 @@ class Game {
       }
     }
 
-    // 7. Update Player on-foot physics & sync position
+    // 8. Player, NPCs, Weapons, Missions & Living World Activities
     player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles);
-
-    // 8. NPCs & Hostiles
     this.npcManager.update(
       dt,
       player,
       this.collisions,
       this.vehicles,
-      (hostile, targetPlayer) => {
-        this.weapons.fireHostile(hostile, targetPlayer, this.audio);
-      },
+      (hostile, targetPlayer) => this.weapons.fireHostile(hostile, targetPlayer, this.audio),
       (victim, vehicle) => {
         if (vehicle === player.inVehicle && !victim.isHostile) {
           this.police.addCrime(1);
@@ -304,21 +365,22 @@ class Game {
       }
     );
 
-    // 9. Weapons FX & Missions State Machine
     this.weapons.update(dt);
     this.missions.update(dt, player);
+    this.activities.update(dt, player, this.missions.state === 'active');
 
-    // 10. Camera, Dynamic Shadows/Headlights, City FX, Audio & HUD
+    // 9. Camera, Shadows/Headlights, City FX, Audio & Optimized HUD
     const camTarget = player.inVehicle || player;
     this.engine.updateDynamicLights(dt, player);
     this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions);
-    this.city.update(dt, camTarget.x, camTarget.z);
+    this.city.update(dt, camTarget.x, camTarget.z, this.engine.currentRainStrength);
 
     this.audio.updateContinuous(
       dt,
       !!player.inVehicle,
       player.inVehicle ? player.inVehicle.speed : 0,
       player.inVehicle ? player.inVehicle.isDrifting : false,
+      player.inVehicle ? player.inVehicle.isNitroActive : false,
       policeStatus.sirensAudible
     );
 
@@ -327,12 +389,14 @@ class Game {
       weapon: this.weapons,
       police: this.police,
       missionManager: this.missions,
+      activities: this.activities,
       vehicles: this.vehicles,
       npcManager: this.npcManager,
-      nearbyVehicle
+      nearbyVehicle,
+      atmosphereLabel: this.engine.getAtmosphereLabel(),
+      muted: this.audio.muted
     });
 
-    // 11. Check Wasted ("BAJADO") or Busted ("EN CANA")
     if (!player.alive) {
       this._triggerEnd('wasted');
     } else if (policeStatus.busted) {
@@ -346,15 +410,21 @@ class Game {
     requestAnimationFrame(this._loop);
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
-    this.elapsed += dt;
 
-    if (this.state === 'playing') {
+    if (this.state === GAME_STATES.PLAYING) {
+      this.elapsed += dt;
       this._updatePlaying(dt);
-    } else {
-      // Live Buenos Aires noir skyline & traffic moving behind the menu!
+    } else if (this.state === GAME_STATES.MENU || this.state === GAME_STATES.GAME_OVER) {
+      this.elapsed += dt;
+      this.engine.updateAtmosphere(dt);
       this.engine.updateMenuCamera(this.elapsed);
-      this.city.update(dt, 0, 0);
-      this.traffic.update(dt, this.player, this.collisions);
+      this.city.update(dt, 0, 0, this.engine.currentRainStrength);
+      this.traffic.update(dt, this.player, this.collisions, this.city.getSignalAxisState(), null);
+    }
+    // PAUSED freezes simulation while still rendering live quality/time/weather adjustments!
+    else if (this.state === GAME_STATES.PAUSED) {
+      this.engine.updateAtmosphere(0.016);
+      this.city.update(0, this.player.x, this.player.z, this.engine.currentRainStrength);
     }
 
     this.engine.render();

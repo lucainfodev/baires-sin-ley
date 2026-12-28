@@ -3,13 +3,14 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { QUALITY_PRESETS, TIME_MODES, WEATHER_MODES } from '../config/constants.js';
 
 /**
- * Optimized Nocturnal Remaster Engine (Locked 60 FPS):
- * - Capped 1.5x pixelRatio + Half-Res UnrealBloomPass (clean selective bloom, zero glare saturation)
- * - Tight 1024px player-following PCFSoftShadowMap Moonlight
- * - Balanced subtle PMREM nocturnal reflections + Moon disc in the porteño night sky
- * - Dynamic Vehicle Headlight SpotLight & Gunfire/Explosion Flash Light
+ * BAIRES: SIN LEY v2.0 Engine:
+ * - Live Graphic Quality Presets (Baja / Media / Alta) with zero page reload
+ * - Continuous Atardecer -> Noche Noir -> Madrugada cycle + Dynamic Weather (Seco/Llovizna/Niebla)
+ * - Half-Res selective UnrealBloomPass + Tight player-following shadow frustum
+ * - Zero-allocation update loop & refined TPS camera with nitro FOV kick
  */
 export class Engine {
   constructor(container) {
@@ -30,8 +31,6 @@ export class Engine {
       antialias: true,
       powerPreference: 'high-performance'
     });
-    // Capped at 1.5 for rock-solid 60 FPS on HiDPI displays while staying razor sharp
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -39,10 +38,38 @@ export class Engine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
+    // Atmosphere & Quality state
+    this.qualityId = 'medium';
+    this.timeMode = 'auto';
+    this.weatherMode = 'auto';
+    this.cyclePhase = 0.42; // 0 = sunset, 0.5 = deep night, 0.9 = dawn -> wraps smoothly
+    this.weatherCycleTimer = 0;
+    this.activeWeatherKey = 'rain';
+    this.currentRainStrength = 0.8;
+
+    // Pre-allocated atmosphere colors (zero per-frame allocations!)
+    this._colSunsetSky = new THREE.Color(0x2e2138);
+    this._colNightSky = new THREE.Color(0x0a1220);
+    this._colDawnSky = new THREE.Color(0x1b2b42);
+
+    this._colSunsetFog = new THREE.Color(0x3a2638);
+    this._colNightFog = new THREE.Color(0x0b1322);
+    this._colDawnFog = new THREE.Color(0x21354f);
+
+    this._colSunsetKey = new THREE.Color(0xf29f66);
+    this._colNightKey = new THREE.Color(0xaad0fa);
+    this._colDawnKey = new THREE.Color(0x8ec5e8);
+
+    this._tmpSky = new THREE.Color();
+    this._tmpFog = new THREE.Color();
+    this._tmpKey = new THREE.Color();
+
     this._setupEnvironmentMap();
     this._setupLighting();
     this._setupPostProcessing();
+    this.applyQuality('medium');
 
+    // Camera state
     this.camYaw = 0;
     this.camPitch = 0.28;
     this.camPos = new THREE.Vector3(-188, 8, 128);
@@ -61,15 +88,11 @@ export class Engine {
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       this.composer.setSize(w, h);
-      this.bloomPass.setSize(Math.floor(w * 0.5), Math.floor(h * 0.5));
+      this.bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
     };
     window.addEventListener('resize', this._onResize);
   }
 
-  /**
-   * Subtle dark-night PMREM environment for crisp automotive metallic/glass reflections
-   * without blowing out asphalt or creating oily shine.
-   */
   _setupEnvironmentMap() {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
@@ -77,20 +100,19 @@ export class Engine {
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0b1526);
 
-    const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.15, 0.65) });
+    const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.1, 0.65) });
     const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.95, 1.55) });
-
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const strips = [
-      { pos: [0, 3, -14], scale: [18, 2.0, 0.5], mat: warmMat },
-      { pos: [14, 4, 0], scale: [0.5, 1.8, 16], mat: coolMat },
-      { pos: [-14, 3.5, 2], scale: [0.5, 2.0, 14], mat: warmMat },
-      { pos: [0, 14, 0], scale: [12, 0.4, 12], mat: coolMat }
-    ];
-    for (const s of strips) {
-      const m = new THREE.Mesh(boxGeo, s.mat);
-      m.position.set(s.pos[0], s.pos[1], s.pos[2]);
-      m.scale.set(s.scale[0], s.scale[1], s.scale[2]);
+
+    for (const [pos, scale, mat] of [
+      [[0, 3, -14], [18, 2.0, 0.5], warmMat],
+      [[14, 4, 0], [0.5, 1.8, 16], coolMat],
+      [[-14, 3.5, 2], [0.5, 2.0, 14], warmMat],
+      [[0, 14, 0], [12, 0.4, 12], coolMat]
+    ]) {
+      const m = new THREE.Mesh(boxGeo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.scale.set(scale[0], scale[1], scale[2]);
       envScene.add(m);
     }
 
@@ -101,10 +123,9 @@ export class Engine {
   }
 
   _setupLighting() {
-    const hemi = new THREE.HemisphereLight(0x6c90bc, 0x202530, 0.92);
-    this.scene.add(hemi);
+    this.hemiLight = new THREE.HemisphereLight(0x6c90bc, 0x202530, 0.92);
+    this.scene.add(this.hemiLight);
 
-    // Optimized 1024px tight-frustum moonlight casting crisp shadows around the player
     this.moonLight = new THREE.DirectionalLight(0xaad0fa, 1.15);
     this.moonLight.position.set(-55, 95, -45);
     this.moonLight.castShadow = true;
@@ -122,78 +143,188 @@ export class Engine {
     this.scene.add(this.moonLight);
     this.scene.add(this.moonLight.target);
 
-    // Warm city skyline rim light
-    const cityFill = new THREE.DirectionalLight(0xeba95c, 0.46);
-    cityFill.position.set(100, 55, 120);
-    this.scene.add(cityFill);
+    this.cityFill = new THREE.DirectionalLight(0xeba95c, 0.46);
+    this.cityFill.position.set(100, 55, 120);
+    this.scene.add(this.cityFill);
 
-    // Active driven vehicle headlight SpotLight
     this.headlightSpot = new THREE.SpotLight(0xfff0cc, 0, 54, Math.PI * 0.25, 0.55, 1.35);
     this.headlightSpot.position.set(0, 1.2, 0);
     this.scene.add(this.headlightSpot);
     this.scene.add(this.headlightSpot.target);
 
-    // Dynamic gunfire / explosion PointLight
     this.flashLight = new THREE.PointLight(0xffb84d, 0, 22, 1.8);
     this.scene.add(this.flashLight);
     this.flashTimer = 0;
 
-    // Cinematic Buenos Aires night sky dome + glowing full moon
+    // Tintable atmospheric sky dome + full moon
     const skyCanvas = document.createElement('canvas');
     skyCanvas.width = 16;
     skyCanvas.height = 256;
     const ctx = skyCanvas.getContext('2d');
     const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, '#050912');
-    grad.addColorStop(0.4, '#0d1729');
-    grad.addColorStop(0.66, '#1a2b44');
-    grad.addColorStop(0.82, '#2a303f');
-    grad.addColorStop(0.94, '#302b30');
-    grad.addColorStop(1.0, '#141820');
+    grad.addColorStop(0.0, '#1c2434');
+    grad.addColorStop(0.42, '#45546c');
+    grad.addColorStop(0.68, '#8590a8');
+    grad.addColorStop(0.84, '#d8c5be');
+    grad.addColorStop(1.0, '#30343e');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 256);
 
     const skyTex = new THREE.CanvasTexture(skyCanvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
-    const skyGeo = new THREE.SphereGeometry(380, 18, 12);
-    const skyMat = new THREE.MeshBasicMaterial({
+    this.skyMat = new THREE.MeshBasicMaterial({
       map: skyTex,
+      color: new THREE.Color(0x3a4d6d),
       side: THREE.BackSide,
       fog: false
     });
     this.skyGroup = new THREE.Group();
-    this.skyGroup.add(new THREE.Mesh(skyGeo, skyMat));
+    this.skyGroup.add(new THREE.Mesh(new THREE.SphereGeometry(380, 18, 12), this.skyMat));
 
-    // Glowing nocturnal full moon over the city
-    const moon = new THREE.Mesh(
+    this.moonMesh = new THREE.Mesh(
       new THREE.SphereGeometry(11, 14, 14),
       new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.7), fog: false })
     );
-    moon.position.set(-165, 175, -140);
-    this.skyGroup.add(moon);
+    this.moonMesh.position.set(-165, 175, -140);
+    this.skyGroup.add(this.moonMesh);
 
     this.scene.add(this.skyGroup);
   }
 
   _setupPostProcessing() {
     this.composer = new EffectComposer(this.renderer);
-    const renderPass = new RenderPass(this.scene, this.camera);
-    this.composer.addPass(renderPass);
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.renderPass);
 
-    // Half-resolution selective bloom: 4x faster and clean (zero glare washout)
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(
         Math.max(1, Math.floor(window.innerWidth * 0.5)),
         Math.max(1, Math.floor(window.innerHeight * 0.5))
       ),
-      0.35, // tasteful strength
-      0.36, // tight radius
-      0.86  // high threshold: only HDR neons, headlights, sirens & explosions bloom
+      0.32,
+      0.36,
+      0.86
     );
     this.composer.addPass(this.bloomPass);
 
-    const outputPass = new OutputPass();
-    this.composer.addPass(outputPass);
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.outputPass);
+  }
+
+  applyQuality(presetId) {
+    const p = QUALITY_PRESETS[presetId] || QUALITY_PRESETS.medium;
+    this.qualityId = p.id;
+
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, p.pixelRatioCap));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+
+    this.renderer.shadowMap.enabled = p.shadows;
+    this.moonLight.castShadow = p.shadows;
+    if (this.moonLight.shadow.mapSize.width !== p.shadowSize) {
+      this.moonLight.shadow.mapSize.set(p.shadowSize, p.shadowSize);
+      if (this.moonLight.shadow.map) {
+        this.moonLight.shadow.map.dispose();
+        this.moonLight.shadow.map = null;
+      }
+    }
+
+    this.bloomPass.enabled = p.bloom;
+    this.bloomPass.strength = p.bloomStrength;
+    this.composer.setSize(window.innerWidth, window.innerHeight);
+    return p;
+  }
+
+  setTimeMode(modeId) {
+    if (!TIME_MODES[modeId]) return;
+    this.timeMode = modeId;
+    if (modeId !== 'auto') {
+      this.cyclePhase = TIME_MODES[modeId].phase;
+    }
+  }
+
+  setWeatherMode(modeId) {
+    if (!WEATHER_MODES[modeId]) return;
+    this.weatherMode = modeId;
+    if (modeId !== 'auto') {
+      this.activeWeatherKey = modeId;
+    }
+  }
+
+  getAtmosphereLabel() {
+    const tLabel =
+      this.cyclePhase < 0.25
+        ? 'ATARDECER'
+        : this.cyclePhase < 0.72
+          ? 'NOCHE'
+          : 'MADRUGADA';
+    const wLabel = WEATHER_MODES[this.activeWeatherKey]?.label || 'LLOVIZNA';
+    return `${tLabel} · ${wLabel}`;
+  }
+
+  /**
+   * Advances continuous Atardecer -> Noche Noir -> Madrugada cycle & dynamic weather smoothly.
+   */
+  updateAtmosphere(dt) {
+    if (this.timeMode === 'auto') {
+      // Full evening-night-dawn loop every ~5.5 minutes (330s)
+      this.cyclePhase = (this.cyclePhase + dt / 330) % 1.0;
+    }
+
+    if (this.weatherMode === 'auto') {
+      this.weatherCycleTimer += dt;
+      if (this.weatherCycleTimer > 85) {
+        this.weatherCycleTimer = 0;
+        const seq = ['clear', 'rain', 'fog'];
+        const curIdx = seq.indexOf(this.activeWeatherKey);
+        this.activeWeatherKey = seq[(curIdx + 1) % seq.length];
+      }
+    } else {
+      this.activeWeatherKey = this.weatherMode;
+    }
+
+    const wCfg = WEATHER_MODES[this.activeWeatherKey] || WEATHER_MODES.rain;
+    this.currentRainStrength += (wCfg.rain - this.currentRainStrength) * Math.min(1, dt * 1.4);
+
+    // 3-stop smooth cyclic interpolation: 0.0 Sunset -> 0.5 Night -> 0.85 Dawn -> 1.0 Sunset
+    const p = this.cyclePhase;
+    if (p < 0.5) {
+      const t = p / 0.5;
+      this._tmpSky.lerpColors(this._colSunsetSky, this._colNightSky, t);
+      this._tmpFog.lerpColors(this._colSunsetFog, this._colNightFog, t);
+      this._tmpKey.lerpColors(this._colSunsetKey, this._colNightKey, t);
+      this.hemiLight.intensity = 1.08 - t * 0.18;
+      this.moonLight.intensity = 1.25 - t * 0.14;
+      this.cityFill.intensity = 0.65 - t * 0.22;
+    } else if (p < 0.85) {
+      const t = (p - 0.5) / 0.35;
+      this._tmpSky.lerpColors(this._colNightSky, this._colDawnSky, t);
+      this._tmpFog.lerpColors(this._colNightFog, this._colDawnFog, t);
+      this._tmpKey.lerpColors(this._colNightKey, this._colDawnKey, t);
+      this.hemiLight.intensity = 0.9 + t * 0.22;
+      this.moonLight.intensity = 1.11 + t * 0.14;
+      this.cityFill.intensity = 0.43 + t * 0.12;
+    } else {
+      const t = (p - 0.85) / 0.15;
+      this._tmpSky.lerpColors(this._colDawnSky, this._colSunsetSky, t);
+      this._tmpFog.lerpColors(this._colDawnFog, this._colSunsetFog, t);
+      this._tmpKey.lerpColors(this._colDawnKey, this._colSunsetKey, t);
+      this.hemiLight.intensity = 1.12 - t * 0.04;
+      this.moonLight.intensity = 1.25;
+      this.cityFill.intensity = 0.55 + t * 0.1;
+    }
+
+    this.scene.background.copy(this._tmpSky);
+    this.scene.fog.color.copy(this._tmpFog);
+
+    const targetFogDensity = 0.0042 * wCfg.fogMult;
+    this.scene.fog.density += (targetFogDensity - this.scene.fog.density) * Math.min(1, dt * 1.2);
+
+    this.moonLight.color.copy(this._tmpKey);
+    this.skyMat.color.copy(this._tmpSky).multiplyScalar(2.4);
+
+    // Moon shines brightest during night & fades gently at sunset/dawn
+    const nightAmt = 1 - Math.min(1, Math.abs(p - 0.5) * 2.4);
+    this.moonMesh.visible = nightAmt > 0.12;
   }
 
   triggerFlashLight(x, y, z, colorHex = 0xffbd55, intensity = 5.5, duration = 0.08) {
@@ -218,7 +349,7 @@ export class Engine {
     if (v && !v.exploded) {
       const fwdX = Math.sin(v.yaw);
       const fwdZ = Math.cos(v.yaw);
-      this.headlightSpot.intensity = 5.2;
+      this.headlightSpot.intensity = 5.4;
       this.headlightSpot.position.set(v.x + fwdX * (v.halfL + 0.2), 1.05, v.z + fwdZ * (v.halfL + 0.2));
       this.headlightSpot.target.position.set(v.x + fwdX * 26, 0.1, v.z + fwdZ * 26);
     } else {
@@ -245,11 +376,12 @@ export class Engine {
         let diff = behindYaw - this.camYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.camYaw += diff * Math.min(1, dt * 3.4);
+        this.camYaw += diff * Math.min(1, dt * 3.8);
       }
 
-      const targetFov = 64 + Math.min(16, speed * 0.38);
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
+      const nitroBoostFov = target.isNitroActive ? 8.5 : 0;
+      const targetFov = 64 + Math.min(16, speed * 0.36) + nitroBoostFov;
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
     } else {
       const targetFov = 60;
@@ -259,9 +391,10 @@ export class Engine {
       }
     }
 
-    const dist = isDriving ? 10.2 : 5.6;
-    const height = isDriving ? 3.8 : 2.3;
-    const pivotY = isDriving ? 1.5 : 1.68;
+    const isBus = isDriving && target.type === 'colectivo';
+    const dist = isBus ? 14.5 : isDriving ? 10.2 : 5.4;
+    const height = isBus ? 5.2 : isDriving ? 3.8 : 2.25;
+    const pivotY = isBus ? 2.1 : isDriving ? 1.5 : 1.65;
 
     const pivotX = target.x;
     const pivotZ = target.z;
@@ -298,7 +431,7 @@ export class Engine {
       }
     }
 
-    const smooth = 1 - Math.exp(-(isDriving ? 9.5 : 12.0) * dt);
+    const smooth = 1 - Math.exp(-(isDriving ? 10.0 : 13.5) * dt);
     this.camPos.lerp(this._desiredPos, smooth);
 
     let sx = 0;
@@ -314,7 +447,7 @@ export class Engine {
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
 
-    const lookAhead = isDriving ? 2.4 : 0.7;
+    const lookAhead = isDriving ? 2.5 : 0.75;
     const lookX = pivotX - Math.sin(this.camYaw) * lookAhead;
     const lookZ = pivotZ - Math.cos(this.camYaw) * lookAhead;
     this._desiredLook.set(lookX, pivotY + 0.25, lookZ);
@@ -340,6 +473,11 @@ export class Engine {
   }
 
   render() {
-    this.composer.render();
+    if (this.bloomPass.enabled) {
+      this.composer.render();
+    } else {
+      // Direct WebGL render when Bloom is OFF (Baja quality) for maximum FPS!
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 }

@@ -1,17 +1,39 @@
 import { getDistrictName } from '../world/CityBuilder.js';
+import { StreetGPS } from '../gameplay/StreetGPS.js';
 
 /**
- * GTA III-inspired minimal high-contrast HUD in Rioplatense Spanish,
- * including a real-time 2D Canvas Minimap with pre-rendered city blueprint.
+ * Optimized GTA III Noir Porteño HUD v2.0:
+ * - Dirty-checked DOM updates (only writes DOM when values actually change!)
+ * - Real Street-Following GPS route on 2D Minimap + Distance in meters
+ * - Nitro gauge, [TUNED] badge, Radio Porteña classic banner, Atmosphere tag,
+ *   Settings button (⚙️), and optional live FPS counter.
  */
 export class HUD {
-  constructor(uiRoot, minimapData) {
+  constructor(uiRoot, minimapData, onOpenSettings = null) {
     this.uiRoot = uiRoot;
     this.minimapData = minimapData;
+    this.onOpenSettings = onOpenSettings;
+    this.gps = new StreetGPS();
 
-    this.gameMinutes = 22 * 60 + 45; // Noir night Porteño start (22:45)
+    this.gameMinutes = 22 * 60 + 45;
+    this.radioBannerTimer = 0;
+    this.showFps = false;
+    this._fpsFrames = 0;
+    this._fpsAccum = 0;
+    this._lastFps = 60;
+
+    // Dirty-check cache (follows web-hud-controls skill: avoid redundant DOM writes!)
+    this._cache = {};
+
     this._buildDOM();
     this._prerenderMapCanvas();
+  }
+
+  _setTextIfChanged(key, el, val) {
+    if (this._cache[key] !== val) {
+      this._cache[key] = val;
+      el.textContent = val;
+    }
   }
 
   _buildDOM() {
@@ -21,15 +43,28 @@ export class HUD {
       <div class="hud-damage-flash" id="hud-damage"></div>
 
       <div class="hud-top-left">
-        <div class="hud-district" id="hud-district">BARRIO BOEDO / EL GALPÓN</div>
+        <div class="hud-top-left-bar">
+          <div class="hud-district" id="hud-district">BARRIO BOEDO / EL GALPÓN</div>
+          <button class="hud-settings-btn" id="hud-settings-btn" title="Ajustes y Calidad (ESC)">⚙ AJUSTES (ESC)</button>
+        </div>
+        <div class="hud-atmosphere-tag" id="hud-atmo">NOCHE · LLOVIZNA</div>
+        <div class="hud-fps" id="hud-fps">60 FPS</div>
         <div class="hud-mission-box visible" id="hud-mission-box">
           <div class="hud-mission-title" id="hud-mission-title">MISIÓN</div>
           <div class="hud-mission-obj" id="hud-mission-obj">...</div>
-          <div class="hud-mission-timer" id="hud-mission-timer">01:30</div>
+          <div class="hud-mission-meta">
+            <span class="hud-mission-dist" id="hud-mission-dist"></span>
+            <span class="hud-mission-timer" id="hud-mission-timer"></span>
+          </div>
         </div>
         <div class="hud-controls-hint">
-          <b>WASD</b> Mover/Manejar · <b>SHIFT</b> Correr · <b>ESPACIO</b> Saltar/Freno mano · <b>F/E</b> Auto · <b>CLICK</b> Disparar · <b>1/2</b> Arma
+          <b>WASD</b> Mover/Manejar · <b>SHIFT</b> Correr/Nitro · <b>ESPACIO</b> Saltar/Derrape · <b>F/E</b> Auto · <b>R</b> Radio · <b>H</b> Bocina · <b>T</b> Taxi · <b>M</b> Mute
         </div>
+      </div>
+
+      <div class="hud-radio-banner" id="hud-radio-banner">
+        <div class="hud-radio-name" id="hud-radio-name">TANGO NOIR</div>
+        <div class="hud-radio-freq" id="hud-radio-freq">98.3 FM</div>
       </div>
 
       <div class="hud-top-right">
@@ -70,7 +105,10 @@ export class HUD {
       <div class="hud-vehicle-panel" id="hud-veh-panel">
         <div class="hud-veh-name" id="hud-veh-name">TAXI PORTEÑO</div>
         <div class="hud-veh-speed"><span id="hud-veh-kmh" style="font-size:26px;color:#fff">0</span> <span>KM/H</span></div>
+        <div class="hud-veh-bar-label">CARROCERÍA</div>
         <div class="hud-veh-hp-track"><div class="hud-veh-hp-fill" id="hud-veh-hp"></div></div>
+        <div class="hud-veh-bar-label">NITRO (SHIFT)</div>
+        <div class="hud-veh-hp-track"><div class="hud-veh-nitro-fill" id="hud-veh-nitro"></div></div>
       </div>
 
       <div class="hud-crosshair" id="hud-crosshair"></div>
@@ -86,9 +124,15 @@ export class HUD {
 
     this.elDamage = this.wrapper.querySelector('#hud-damage');
     this.elDistrict = this.wrapper.querySelector('#hud-district');
+    this.elAtmo = this.wrapper.querySelector('#hud-atmo');
+    this.elFps = this.wrapper.querySelector('#hud-fps');
     this.elMissionTitle = this.wrapper.querySelector('#hud-mission-title');
     this.elMissionObj = this.wrapper.querySelector('#hud-mission-obj');
+    this.elMissionDist = this.wrapper.querySelector('#hud-mission-dist');
     this.elMissionTimer = this.wrapper.querySelector('#hud-mission-timer');
+    this.elRadioBanner = this.wrapper.querySelector('#hud-radio-banner');
+    this.elRadioName = this.wrapper.querySelector('#hud-radio-name');
+    this.elRadioFreq = this.wrapper.querySelector('#hud-radio-freq');
     this.elClock = this.wrapper.querySelector('#hud-clock');
     this.elMoney = this.wrapper.querySelector('#hud-money');
     this.elHpFill = this.wrapper.querySelector('#hud-hp-fill');
@@ -101,6 +145,7 @@ export class HUD {
     this.elVehName = this.wrapper.querySelector('#hud-veh-name');
     this.elVehKmh = this.wrapper.querySelector('#hud-veh-kmh');
     this.elVehHp = this.wrapper.querySelector('#hud-veh-hp');
+    this.elVehNitro = this.wrapper.querySelector('#hud-veh-nitro');
     this.elCrosshair = this.wrapper.querySelector('#hud-crosshair');
     this.elInteract = this.wrapper.querySelector('#hud-interact');
     this.elSubtitle = this.wrapper.querySelector('#hud-subtitle');
@@ -108,14 +153,15 @@ export class HUD {
     this.elBannerTitle = this.wrapper.querySelector('#hud-banner-title');
     this.elBannerSub = this.wrapper.querySelector('#hud-banner-sub');
 
+    this.wrapper.querySelector('#hud-settings-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.onOpenSettings) this.onOpenSettings();
+    });
+
     this.minimapCanvas = this.wrapper.querySelector('#minimap-canvas');
     this.minimapCtx = this.minimapCanvas.getContext('2d');
   }
 
-  /**
-   * Pre-render the static Buenos Aires street grid once onto an offscreen canvas
-   * for ultra-fast 60 FPS minimap blitting.
-   */
   _prerenderMapCanvas() {
     const size = 512;
     this.mapCanvas = document.createElement('canvas');
@@ -124,15 +170,13 @@ export class HUD {
     const ctx = this.mapCanvas.getContext('2d');
 
     const md = this.minimapData;
-    const span = md.worldMax - md.worldMin; // 608
+    const span = md.worldMax - md.worldMin;
     const toMap = (v) => ((v - md.worldMin) / span) * size;
     const scale = size / span;
 
-    // Background road asphalt
     ctx.fillStyle = '#1b2029';
     ctx.fillRect(0, 0, size, size);
 
-    // City blocks
     for (const b of md.blocks) {
       let col = '#2a313d';
       if (b.type === 'park') col = '#1f3b26';
@@ -143,13 +187,11 @@ export class HUD {
       ctx.fillRect(toMap(b.minX), toMap(b.minZ), b.w * scale, b.d * scale);
     }
 
-    // Building footprints
     ctx.fillStyle = '#12161e';
     for (const bld of md.buildings) {
       ctx.fillRect(toMap(bld.x), toMap(bld.z), bld.w * scale, bld.d * scale);
     }
 
-    // Central Avenues highlight
     ctx.strokeStyle = 'rgba(242, 193, 78, 0.32)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -159,17 +201,27 @@ export class HUD {
     ctx.lineTo(size, toMap(0));
     ctx.stroke();
 
-    // Obelisco icon at center
     ctx.fillStyle = '#e8e4d5';
     ctx.fillRect(toMap(-5), toMap(-5), 10 * scale, 10 * scale);
 
-    // Río de la Plata edge strip on right
     ctx.fillStyle = '#0e2842';
     ctx.fillRect(size - 8, 0, 8, size);
   }
 
   setVisible(visible) {
     this.wrapper.classList.toggle('active', visible);
+  }
+
+  setFpsVisible(flag) {
+    this.showFps = flag;
+    this.elFps.classList.toggle('visible', flag);
+  }
+
+  showRadioBanner(station) {
+    this.elRadioName.textContent = station.name;
+    this.elRadioFreq.textContent = station.freq;
+    this.elRadioBanner.classList.add('visible');
+    this.radioBannerTimer = 2.8;
   }
 
   showSubtitle(speaker, text) {
@@ -198,89 +250,158 @@ export class HUD {
       weapon,
       police,
       missionManager,
+      activities,
       vehicles,
       npcManager,
-      nearbyVehicle
+      nearbyVehicle,
+      atmosphereLabel,
+      muted
     } = state;
 
-    // Advance in-game clock slowly (1 real sec = 1 game minute)
+    // Optional live FPS counter (updated twice per second)
+    this._fpsFrames++;
+    this._fpsAccum += dt;
+    if (this._fpsAccum >= 0.5) {
+      this._lastFps = Math.round(this._fpsFrames / this._fpsAccum);
+      this._fpsFrames = 0;
+      this._fpsAccum = 0;
+      if (this.showFps) {
+        this._setTextIfChanged('fps', this.elFps, `${this._lastFps} FPS`);
+      }
+    }
+
+    if (this.radioBannerTimer > 0) {
+      this.radioBannerTimer -= dt;
+      if (this.radioBannerTimer <= 0) {
+        this.elRadioBanner.classList.remove('visible');
+      }
+    }
+
+    // Clock & Money
     this.gameMinutes = (this.gameMinutes + dt * 0.8) % (24 * 60);
     const hh = String(Math.floor(this.gameMinutes / 60)).padStart(2, '0');
     const mm = String(Math.floor(this.gameMinutes % 60)).padStart(2, '0');
-    this.elClock.textContent = `${hh}:${mm}`;
-
-    // Money ($000000 ARS)
-    this.elMoney.textContent = `$${String(Math.floor(player.money)).padStart(6, '0')}`;
+    this._setTextIfChanged('clock', this.elClock, `${hh}:${mm}`);
+    this._setTextIfChanged('money', this.elMoney, `$${String(Math.floor(player.money)).padStart(6, '0')}`);
 
     // Health & Armor
     const hp = Math.ceil(player.health);
     const ar = Math.ceil(player.armor);
-    this.elHpFill.style.width = `${(hp / player.maxHealth) * 100}%`;
-    this.elHpVal.textContent = String(hp);
-    this.elArmorFill.style.width = `${(ar / player.maxArmor) * 100}%`;
-    this.elArmorVal.textContent = String(ar);
+    if (this._cache.hp !== hp) {
+      this._cache.hp = hp;
+      this.elHpFill.style.width = `${(hp / player.maxHealth) * 100}%`;
+      this.elHpVal.textContent = String(hp);
+    }
+    if (this._cache.ar !== ar) {
+      this._cache.ar = ar;
+      this.elArmorFill.style.width = `${(ar / player.maxArmor) * 100}%`;
+      this.elArmorVal.textContent = String(ar);
+    }
 
-    // Damage red flash
     this.elDamage.style.opacity = String(player.damageFlash * 0.85);
-
-    // Weapon & crosshair
-    this.elWeaponName.textContent = weapon.current.name;
+    this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
     this.elCrosshair.classList.toggle('visible', !player.inVehicle && player.alive);
 
-    // Wanted Stars
-    for (let i = 0; i < 5; i++) {
-      const active = i < police.wantedStars;
-      this.elStars[i].classList.toggle('active', active);
-      this.elStars[i].classList.toggle('flashing', active && police.wantedStars >= 1);
+    if (this._cache.stars !== police.wantedStars) {
+      this._cache.stars = police.wantedStars;
+      for (let i = 0; i < 5; i++) {
+        const active = i < police.wantedStars;
+        this.elStars[i].classList.toggle('active', active);
+        this.elStars[i].classList.toggle('flashing', active && police.wantedStars >= 1);
+      }
     }
 
-    // District & Mission objective
-    this.elDistrict.textContent = getDistrictName(player.x, player.z);
-    this.elMissionTitle.textContent = missionManager.activeTitle;
-    this.elMissionObj.textContent = missionManager.activeObjectiveText;
+    this._setTextIfChanged('district', this.elDistrict, getDistrictName(player.x, player.z));
+    this._setTextIfChanged('atmo', this.elAtmo, `${atmosphereLabel}${muted ? ' · SILENCIADO' : ''}`);
 
-    if (missionManager.isTimed && missionManager.state === 'active') {
-      const sec = Math.max(0, Math.ceil(missionManager.timer));
+    // Objective Card: prioritize active Taxi fare if in Taxi Mode, else Mission
+    const taxiInfo = activities.getTaxiObjectiveInfo();
+    let activeWaypoints = missionManager.getMinimapWaypoints();
+    if (taxiInfo) {
+      this._setTextIfChanged('mTitle', this.elMissionTitle, taxiInfo.title);
+      this._setTextIfChanged('mObj', this.elMissionObj, taxiInfo.objective);
+      const sec = Math.max(0, Math.ceil(taxiInfo.timer));
       const m = String(Math.floor(sec / 60)).padStart(2, '0');
       const s = String(sec % 60).padStart(2, '0');
-      this.elMissionTimer.textContent = `TIEMPO: ${m}:${s}`;
+      this._setTextIfChanged('mTimer', this.elMissionTimer, `TIEMPO: ${m}:${s}`);
       this.elMissionTimer.classList.add('visible');
+      const twp = activities.getTaxiWaypoint();
+      if (twp) activeWaypoints = [twp];
     } else {
-      this.elMissionTimer.classList.remove('visible');
+      this._setTextIfChanged('mTitle', this.elMissionTitle, missionManager.activeTitle);
+      this._setTextIfChanged('mObj', this.elMissionObj, missionManager.activeObjectiveText);
+      if (missionManager.isTimed && missionManager.state === 'active') {
+        const sec = Math.max(0, Math.ceil(missionManager.timer));
+        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+        const s = String(sec % 60).padStart(2, '0');
+        this._setTextIfChanged('mTimer', this.elMissionTimer, `TIEMPO: ${m}:${s}`);
+        this.elMissionTimer.classList.add('visible');
+      } else {
+        this.elMissionTimer.classList.remove('visible');
+      }
     }
 
-    // Vehicle panel or enter prompt
+    // Compute real street-following GPS routes for active waypoints
+    const routes = [];
+    let primaryDist = null;
+    for (let i = 0; i < activeWaypoints.length; i++) {
+      const wp = activeWaypoints[i];
+      const r = this.gps.computeRoute(player.x, player.z, wp.x, wp.z);
+      routes.push({ wp, points: r.points.slice() });
+      if (primaryDist === null || r.distanceMeters < primaryDist) {
+        primaryDist = r.distanceMeters;
+      }
+    }
+
+    if (primaryDist !== null) {
+      this._setTextIfChanged('mDist', this.elMissionDist, `GPS: ${primaryDist} m`);
+      this.elMissionDist.classList.add('visible');
+    } else {
+      this.elMissionDist.classList.remove('visible');
+    }
+
+    // Vehicle panel, Garage Service prompt, or Enter Vehicle prompt
+    const garagePrompt = activities.getGaragePromptText(player);
     if (player.inVehicle) {
       const v = player.inVehicle;
       this.elVehPanel.classList.add('visible');
-      this.elVehName.textContent = v.spec.name;
-      const kmh = Math.round(Math.abs(v.speed) * 3.6);
-      this.elVehKmh.textContent = String(kmh);
+      const vName = v.tuned ? `${v.spec.name} [TUNED]` : v.spec.name;
+      this._setTextIfChanged('vName', this.elVehName, vName);
+      this._setTextIfChanged('vKmh', this.elVehKmh, String(Math.round(Math.abs(v.speed) * 3.6)));
       const hpPct = Math.max(0, (v.hp / v.maxHp) * 100);
       this.elVehHp.style.width = `${hpPct}%`;
       this.elVehHp.style.background = hpPct > 45 ? '#5cd67d' : hpPct > 22 ? '#f2c14e' : '#e84545';
-      this.elInteract.classList.remove('visible');
+      this.elVehNitro.style.width = `${v.nitro}%`;
+
+      if (garagePrompt) {
+        this._setTextIfChanged('interact', this.elInteract, garagePrompt);
+        this.elInteract.classList.add('visible');
+      } else if (v.type === 'taxi' && !activities.taxiActive && missionManager.state !== 'active') {
+        this._setTextIfChanged('interact', this.elInteract, '[T] INICIAR MODO TAXISTA');
+        this.elInteract.classList.add('visible');
+      } else {
+        this.elInteract.classList.remove('visible');
+      }
     } else {
       this.elVehPanel.classList.remove('visible');
       if (nearbyVehicle) {
-        this.elInteract.textContent = `[F / E] SUBIR A ${nearbyVehicle.spec.name}`;
+        this._setTextIfChanged('interact', this.elInteract, `[F / E] SUBIR A ${nearbyVehicle.spec.name}`);
         this.elInteract.classList.add('visible');
       } else {
         this.elInteract.classList.remove('visible');
       }
     }
 
-    // Render 2D Minimap
-    this._renderMinimap(player, vehicles, npcManager, police, missionManager);
+    this._renderMinimap(player, vehicles, npcManager, police, routes);
   }
 
-  _renderMinimap(player, vehicles, npcManager, police, missionManager) {
+  _renderMinimap(player, vehicles, npcManager, police, routes) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
     const md = this.minimapData;
     const span = md.worldMax - md.worldMin;
-    const viewRange = 220; // meters shown across minimap width
+    const viewRange = 220;
     const pxPerMeter = w / viewRange;
 
     ctx.fillStyle = '#091522';
@@ -289,35 +410,34 @@ export class HUD {
     const worldToMiniX = (wx) => w * 0.5 + (wx - player.x) * pxPerMeter;
     const worldToMiniY = (wz) => h * 0.5 + (wz - player.z) * pxPerMeter;
 
-    // Draw pre-rendered city map aligned to player position (North-up GTA classic clarity)
     const mapX = worldToMiniX(md.worldMin);
     const mapY = worldToMiniY(md.worldMin);
     const mapW = span * pxPerMeter;
     ctx.drawImage(this.mapCanvas, mapX, mapY, mapW, mapW);
 
-    // Draw River east of city
     const riverX = worldToMiniX(md.worldMax);
     if (riverX < w) {
       ctx.fillStyle = '#0d263e';
       ctx.fillRect(riverX, 0, w - riverX, h);
     }
 
-    // Dotted GPS route line to active mission waypoints
-    const waypoints = missionManager.getMinimapWaypoints();
-    for (const wp of waypoints) {
+    // Real Street-Following GPS Polyline!
+    for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+      const { wp, points } = routes[rIdx];
+      if (points.length >= 2) {
+        ctx.strokeStyle = wp.color;
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(worldToMiniX(points[0].x), worldToMiniY(points[0].z));
+        for (let i = 1; i < points.length; i++) {
+          ctx.lineTo(worldToMiniX(points[i].x), worldToMiniY(points[i].z));
+        }
+        ctx.stroke();
+      }
+
       const tx = worldToMiniX(wp.x);
       const ty = worldToMiniY(wp.z);
-
-      ctx.strokeStyle = wp.color;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(w * 0.5, h * 0.5);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Clamp mission marker to edge of radar if off-screen so player always sees direction!
       const clampedX = Math.max(8, Math.min(w - 8, tx));
       const clampedY = Math.max(8, Math.min(h - 8, ty));
       ctx.fillStyle = wp.color;
@@ -329,7 +449,7 @@ export class HUD {
       ctx.stroke();
     }
 
-    // Nearby vehicles
+    // Vehicles on radar
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.exploded || v === player.inVehicle) continue;
@@ -341,6 +461,9 @@ export class HUD {
         const blink = Math.floor(performance.now() / 160) % 2 === 0;
         ctx.fillStyle = blink ? '#ff3b3b' : '#3b9eff';
         ctx.fillRect(vx - 3, vy - 3, 6, 6);
+      } else if (v.type === 'colectivo') {
+        ctx.fillStyle = '#ff6b4a';
+        ctx.fillRect(vx - 3, vy - 3, 6, 6);
       } else if (v.missionTag) {
         ctx.fillStyle = '#4da6ff';
         ctx.fillRect(vx - 3.5, vy - 3.5, 7, 7);
@@ -350,18 +473,7 @@ export class HUD {
       }
     }
 
-    // Civilians (subtle dots) & Hostile mission thugs (bright red triangles/dots)
-    ctx.fillStyle = 'rgba(210, 220, 230, 0.5)';
-    for (let i = 0; i < npcManager.civilians.length; i++) {
-      const c = npcManager.civilians[i];
-      if (!c.alive) continue;
-      const cx = worldToMiniX(c.x);
-      const cy = worldToMiniY(c.z);
-      if (cx > 2 && cx < w - 2 && cy > 2 && cy < h - 2) {
-        ctx.fillRect(cx - 1, cy - 1, 2, 2);
-      }
-    }
-
+    // Hostiles
     for (let i = 0; i < npcManager.hostiles.length; i++) {
       const e = npcManager.hostiles[i];
       if (!e.alive) continue;
@@ -373,10 +485,9 @@ export class HUD {
       ctx.fill();
     }
 
-    // Player directional triangle at center
+    // Player arrow
     ctx.save();
     ctx.translate(w * 0.5, h * 0.5);
-    // yaw=0 points +Z (down on map); yaw=PI/2 points +X (right on map)
     ctx.rotate(-player.yaw + Math.PI);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#000000';

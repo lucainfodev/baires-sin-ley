@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GARAGE_SERVICES } from '../config/constants.js';
 
 /**
  * Shared 8x8 Buenos Aires grid specification (608m x 608m).
@@ -55,11 +56,12 @@ export function getDistrictName(x, z) {
 }
 
 /**
- * Heavily Optimized Buenos Aires 2001 Noir City Builder:
- * - Uses THREE.InstancedMesh batching for sidewalks, cornices, balconies, water tanks,
- *   streetlamps, poles, arms, bulbs, bollards, and trees -> slashes ~750 draw calls to ~45!
- * - Clean matte-satin asphalt (zero oily stains or blinding ground reflections)
- * - Only 4 strategic landmark PointLights (Obelisco, Taller, Callejón, Dársena) for locked 60 FPS!
+ * BAIRES: SIN LEY v2.0 City Builder:
+ * - Instanced Buenos Aires urban furniture: green newsstands (puestos de diarios),
+ *   SUBTE B entrances, bus stops (paradas de colectivo), sidewalk trees, trash bins.
+ * - Live traffic light controller ('ns_green' / 'ew_green') synchronized with TrafficManager.
+ * - Taller El Ruso glowing service bay for Chapa y Pintura & Tuning.
+ * - Dynamic rain density controlled by weather + quality preset.
  */
 export class CityBuilder {
   constructor(scene, textureGen, collisionSystem) {
@@ -70,12 +72,17 @@ export class CityBuilder {
     this.waterMesh = null;
     this.waterPBR = null;
     this.rainLines = null;
+    this.rainMat = null;
     this.rainPositions = null;
-    this.rainCount = 460;
+    this.rainCount = 480;
+    this.qualityRainRatio = 0.72;
+
+    // Live Traffic Signal State ('ns_green' = North-South avenues green; 'ew_green' = East-West green)
     this.trafficLightBulbs = [];
     this.trafficLightTimer = 0;
+    this.signalPhase = 0; // 0 = NS green, 1 = EW green
 
-    // Batched instance buckets (built into single InstancedMesh draw calls at the end of build())
+    // Batched instance buckets
     this._corniceTransforms = [];
     this._balconyTransforms = [];
     this._tankTransforms = [];
@@ -91,6 +98,14 @@ export class CityBuilder {
       buildings: [],
       waterStartX: WORLD_MAX
     };
+  }
+
+  getSignalAxisState() {
+    return this.signalPhase === 0 ? 'ns_green' : 'ew_green';
+  }
+
+  setQualityRainRatio(ratio) {
+    this.qualityRainRatio = ratio;
   }
 
   _seededRand(seed) {
@@ -115,6 +130,7 @@ export class CityBuilder {
     this._buildCityBlocks();
     this._flushInstancedDetails();
     this._buildStreetLightsAndTrafficSignals();
+    this._buildPortenoUrbanProps();
     this._buildSlantedRain();
     return this.minimapData;
   }
@@ -145,7 +161,6 @@ export class CityBuilder {
     const avenueBase = this.tex.getRoadPBR(true);
     const interPBR = this.tex.getIntersectionPBR();
 
-    // Clean matte-satin asphalt: realistic grain, zero greasy reflections
     const streetMat = new THREE.MeshStandardMaterial({
       ...this._cloneRoadPBR(streetBase, 1, 26),
       roughness: 0.85,
@@ -190,7 +205,6 @@ export class CityBuilder {
       this.scene.add(mesh);
     }
 
-    // Instanced intersections (2 draw calls instead of 81!)
     const unitPlane = new THREE.PlaneGeometry(1, 1);
     unitPlane.rotateX(-Math.PI / 2);
     const interInst = new THREE.InstancedMesh(unitPlane, intersectMat, ROAD_X.length * ROAD_Z.length);
@@ -232,7 +246,6 @@ export class CityBuilder {
     quay.receiveShadow = true;
     this.scene.add(quay);
 
-    // Instanced bollards along the quay (1 draw call!)
     const bollardGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.85, 8);
     const bollardMat = new THREE.MeshStandardMaterial({ color: 0x22262b, metalness: 0.6, roughness: 0.45 });
     const count = 21;
@@ -245,14 +258,12 @@ export class CityBuilder {
     }
     this.scene.add(bollardInst);
 
-    // Wooden dock pier at Dársena Sur
     const pierMat = new THREE.MeshStandardMaterial({ color: 0x3f362c, roughness: 0.92 });
     const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(32, 0.6, 12), pierMat);
     pierDeck.position.set(WORLD_MAX + 16, -0.1, 44);
     pierDeck.receiveShadow = true;
     this.scene.add(pierDeck);
 
-    // Harbor buoys
     const glowTex = this.tex.getGlowSpriteTexture();
     const beaconGeo = new THREE.SphereGeometry(0.55, 8, 8);
     const redHdr = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.35, 0.3) });
@@ -345,7 +356,6 @@ export class CityBuilder {
     tipLight.position.y = 49.4;
     group.add(tipLight);
 
-    // 1 of 4 landmark PointLights
     const obeliskGlow = new THREE.PointLight(0xffe0ad, 3.6, 52, 1.5);
     obeliskGlow.position.set(0, 10, 0);
     group.add(obeliskGlow);
@@ -417,7 +427,6 @@ export class CityBuilder {
           type
         });
 
-        // Batch sidewalk slab into InstancedMesh
         if (type === 'puerto' || type === 'puerto_dock') {
           this._concreteSlabTransforms.push({ x: b.cx, y: 0.14, z: b.cz, sx: b.width, sy: 0.28, sz: b.depth });
         } else {
@@ -455,7 +464,6 @@ export class CityBuilder {
       this._corniceTransforms.push({ x: cx, y: h + 0.4, z: cz, sx: w + 0.55, sy: 0.65, sz: d + 0.55 });
     }
 
-    // Authentic 3D protruding Porteño concrete balcony ledges (batched into 1 single draw call!)
     if (addBalconies && h >= 9) {
       for (let by = 4.6; by < h - 1.5; by += 3.2) {
         this._balconyTransforms.push({ x: cx, y: by, z: cz + d * 0.5 + 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
@@ -468,10 +476,6 @@ export class CityBuilder {
     return mesh;
   }
 
-  /**
-   * Flushes hundreds of sidewalks, cornices, 3D balconies, and rooftop water tanks
-   * into just 5 InstancedMesh draw calls total!
-   */
   _flushInstancedDetails() {
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
     const dummy = new THREE.Object3D();
@@ -705,7 +709,20 @@ export class CityBuilder {
       2.4
     );
 
-    // 2 of 4 landmark PointLights
+    // Chapa y Pintura / Tuning illuminated service bay ring on the garage floor
+    const bayRing = new THREE.Mesh(
+      new THREE.RingGeometry(4.2, 4.8, 28),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0.35, 1.25, 1.75),
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide
+      })
+    );
+    bayRing.rotation.x = -Math.PI / 2;
+    bayRing.position.set(GARAGE_SERVICES.ZONE_X, 0.31, GARAGE_SERVICES.ZONE_Z);
+    this.scene.add(bayRing);
+
     const yardLight = new THREE.PointLight(0xffcb78, 3.0, 44, 1.5);
     yardLight.position.set(b.cx, 7.8, b.cz + 8);
     this.scene.add(yardLight);
@@ -739,7 +756,6 @@ export class CityBuilder {
       1.9
     );
 
-    // 3 of 4 landmark PointLights
     const alleyLight = new THREE.PointLight(0xff4a3d, 2.8, 36, 1.55);
     alleyLight.position.set(b.cx, 6.2, b.cz + 2);
     this.scene.add(alleyLight);
@@ -763,7 +779,6 @@ export class CityBuilder {
       2.0
     );
 
-    // 4 of 4 landmark PointLights
     const dockLight = new THREE.PointLight(0x88c8ff, 3.0, 48, 1.5);
     dockLight.position.set(b.cx, 9.5, b.cz);
     this.scene.add(dockLight);
@@ -826,9 +841,6 @@ export class CityBuilder {
     this.collisions.addBox(x - 3.2, z - 3.2, x + 3.2, z + 3.2, 20, 'crane');
   }
 
-  /**
-   * Batches ALL streetlamp poles, arms, and bulbs into 3 InstancedMesh draw calls!
-   */
   _buildStreetLightsAndTrafficSignals() {
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x262c35, metalness: 0.55, roughness: 0.5 });
     const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.82) });
@@ -837,13 +849,13 @@ export class CityBuilder {
       map: glowTex,
       color: 0xffc66e,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.34,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
 
     const signalBoxGeo = new THREE.BoxGeometry(0.45, 1.35, 0.45);
-    const signalLensGeo = new THREE.SphereGeometry(0.15, 6, 6);
+    const signalLensGeo = new THREE.SphereGeometry(0.16, 6, 6);
     const signalBoxMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.6 });
 
     const lampSpots = [];
@@ -862,8 +874,8 @@ export class CityBuilder {
             pz: rz + cz,
             armDir: cx > 0 ? -1 : 1,
             hasSignal: (i === 4 || j === 4) && cIdx === 0 && !(i === 4 && j === 4),
-            cz,
-            phase: (i + j) % 2
+            isNS: i === 4,
+            cz
           });
         }
       }
@@ -892,7 +904,7 @@ export class CityBuilder {
 
       const halo = new THREE.Sprite(lampHaloMat);
       halo.position.set(bx, 7.3, s.pz);
-      halo.scale.set(5.6, 5.6, 1);
+      halo.scale.set(5.4, 5.4, 1);
       this.scene.add(halo);
 
       if (s.hasSignal) {
@@ -901,16 +913,193 @@ export class CityBuilder {
         this.scene.add(box);
 
         const lensMat = new THREE.MeshBasicMaterial({
-          color: s.phase === 0 ? new THREE.Color(0.25, 2.0, 0.8) : new THREE.Color(2.2, 0.25, 0.25)
+          color: s.isNS ? new THREE.Color(0.25, 2.0, 0.8) : new THREE.Color(2.2, 0.25, 0.25)
         });
         const lens = new THREE.Mesh(signalLensGeo, lensMat);
         lens.position.set(s.px + s.armDir * 0.4, 5.1, s.pz + (s.cz > 0 ? -0.25 : 0.25));
         this.scene.add(lens);
-        this.trafficLightBulbs.push({ mat: lensMat, phase: s.phase });
+        this.trafficLightBulbs.push({ mat: lensMat, isNS: s.isNS });
       }
     }
 
     this.scene.add(poleInst, armInst, bulbInst);
+  }
+
+  /**
+   * 100% Instanced Buenos Aires street furniture:
+   * - Green Porteño Newsstands (Puestos de Diarios)
+   * - SUBTE Línea B entrances along Av. Corrientes & Av. 9 de Julio
+   * - Bus stops (Paradas de Colectivo Línea 60)
+   * - Sidewalk Trees & Urban Trash Bins
+   */
+  _buildPortenoUrbanProps() {
+    const newsstandSpots = [];
+    const binSpots = [];
+    const treeSpots = [];
+    const busStopSpots = [];
+
+    for (let gx = 1; gx < 7; gx++) {
+      for (let gz = 1; gz < 7; gz++) {
+        const type = this._getBlockType(gx, gz);
+        if (type === 'park' || type === 'garage' || type === 'callejon') continue;
+        const b = getBlockBounds(gx, gz);
+
+        // Trash bins on sidewalk corners
+        binSpots.push({ x: b.minX + 1.6, z: b.minZ + 1.6 });
+        if ((gx + gz) % 2 === 0) {
+          binSpots.push({ x: b.maxX - 1.6, z: b.maxZ - 1.6 });
+        }
+
+        // Iconic green Porteño newsstand on every 3rd block corner
+        if ((gx * 3 + gz) % 3 === 0) {
+          newsstandSpots.push({ x: b.minX + 2.2, z: b.maxZ - 3.6 });
+        }
+
+        // Sidewalk trees along central avenues & residential corridors
+        if (gx === 3 || gx === 4 || gz === 3 || gz === 4) {
+          treeSpots.push({ x: b.minX + 2.0, z: b.cz - 10 });
+          treeSpots.push({ x: b.maxX - 2.0, z: b.cz + 10 });
+        }
+
+        // Bus stops along Av. 9 de Julio (gx=3,4) and Av. Corrientes (gz=3,4)
+        if (gx === 4 && (gz === 1 || gz === 3 || gz === 5)) {
+          busStopSpots.push({ x: b.minX + 1.4, z: b.cz, rotY: -Math.PI / 2 });
+        }
+        if (gz === 4 && (gx === 2 || gx === 5)) {
+          busStopSpots.push({ x: b.cx, z: b.minZ + 1.4, rotY: Math.PI });
+        }
+      }
+    }
+
+    const dummy = new THREE.Object3D();
+
+    // 1. Puestos de Diarios (Iconic Buenos Aires dark-green steel newsstands!)
+    if (newsstandSpots.length) {
+      const greenMat = new THREE.MeshStandardMaterial({ color: 0x164a32, roughness: 0.65, metalness: 0.25 });
+      const rackMat = new THREE.MeshStandardMaterial({ color: 0xd6c79c, roughness: 0.85 });
+      const bodyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 2.3, 1.5), greenMat, newsstandSpots.length);
+      const roofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.9, 0.24, 2.0), greenMat, newsstandSpots.length);
+      const paperInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.2, 0.9, 0.22), rackMat, newsstandSpots.length);
+
+      for (let i = 0; i < newsstandSpots.length; i++) {
+        const s = newsstandSpots[i];
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(s.x, 1.43, s.z);
+        dummy.updateMatrix();
+        bodyInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(s.x, 2.65, s.z);
+        dummy.updateMatrix();
+        roofInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(s.x, 1.25, s.z + 0.82);
+        dummy.updateMatrix();
+        paperInst.setMatrixAt(i, dummy.matrix);
+      }
+      this.scene.add(bodyInst, roofInst, paperInst);
+    }
+
+    // 2. Urban Trash Bins (Tachos)
+    if (binSpots.length) {
+      const binInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.32, 0.28, 0.92, 8),
+        new THREE.MeshStandardMaterial({ color: 0x2d3845, roughness: 0.7, metalness: 0.35 }),
+        binSpots.length
+      );
+      for (let i = 0; i < binSpots.length; i++) {
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(binSpots[i].x, 0.74, binSpots[i].z);
+        dummy.updateMatrix();
+        binInst.setMatrixAt(i, dummy.matrix);
+      }
+      this.scene.add(binInst);
+    }
+
+    // 3. Sidewalk Trees (Instanced Trunks + Crowns -> 2 draw calls!)
+    if (treeSpots.length) {
+      const trunkInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.22, 0.3, 3.2, 6),
+        new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.95 }),
+        treeSpots.length
+      );
+      const crownInst = new THREE.InstancedMesh(
+        new THREE.DodecahedronGeometry(2.05, 0),
+        new THREE.MeshStandardMaterial({ color: 0x1e3f28, roughness: 0.9 }),
+        treeSpots.length
+      );
+      for (let i = 0; i < treeSpots.length; i++) {
+        dummy.rotation.set(0, i * 0.9, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(treeSpots[i].x, 1.88, treeSpots[i].z);
+        dummy.updateMatrix();
+        trunkInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(treeSpots[i].x, 4.3, treeSpots[i].z);
+        dummy.updateMatrix();
+        crownInst.setMatrixAt(i, dummy.matrix);
+      }
+      this.scene.add(trunkInst, crownInst);
+    }
+
+    // 4. Bus Stop Shelters (Paradas de Colectivo Línea 60)
+    const shelterMat = new THREE.MeshStandardMaterial({ color: 0x2a3545, metalness: 0.5, roughness: 0.45 });
+    const busSignTex = this.tex.getSignTexture('PARADA 60', '#0b1c36', '#4dd2ff', '#4dd2ff');
+    const busSignMat = new THREE.MeshBasicMaterial({ map: busSignTex });
+    for (const s of busStopSpots) {
+      const g = new THREE.Group();
+      g.position.set(s.x, 0.28, s.z);
+      g.rotation.y = s.rotY;
+
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 1.5), shelterMat);
+      roof.position.set(0, 2.65, 0);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.4, 0.12), shelterMat);
+      back.position.set(0, 1.3, -0.65);
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.48), busSignMat);
+      sign.position.set(0, 2.85, 0.78);
+      g.add(roof, back, sign);
+      this.scene.add(g);
+    }
+
+    // 5. Iconic SUBTE Línea B Entrances along Av. Corrientes near Obelisco!
+    const subteSpots = [
+      { x: -24, z: 20, rotY: Math.PI },
+      { x: 24, z: -20, rotY: 0 },
+      { x: -92, z: 20, rotY: Math.PI },
+      { x: 92, z: -20, rotY: 0 }
+    ];
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x20252c, metalness: 0.7, roughness: 0.4 });
+    const holeMat = new THREE.MeshBasicMaterial({ color: 0x05070b });
+    const subteTex = this.tex.getSignTexture('SUBTE  B', '#2b090c', '#ff4757', '#ffdd59');
+    const subteSignMat = new THREE.MeshBasicMaterial({ map: subteTex, color: new THREE.Color(1.3, 1.3, 1.3) });
+
+    for (const st of subteSpots) {
+      const g = new THREE.Group();
+      g.position.set(st.x, 0.28, st.z);
+      g.rotation.y = st.rotY;
+
+      // Dark stairwell opening + iron surround railings
+      const hole = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.4), holeMat);
+      hole.rotation.x = -Math.PI / 2;
+      hole.position.y = 0.04;
+      g.add(hole);
+
+      const railL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 4.5), railMat);
+      railL.position.set(-1.35, 0.55, 0);
+      const railR = railL.clone();
+      railR.position.x = 1.35;
+      const railBack = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.1, 0.12), railMat);
+      railBack.position.set(0, 0.55, -2.25);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6), railMat);
+      post.position.set(1.35, 1.6, 2.15);
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 0.16), subteSignMat);
+      sign.position.set(0.55, 3.05, 2.15);
+
+      g.add(railL, railR, railBack, post, sign);
+      this.scene.add(g);
+    }
   }
 
   _buildSlantedRain() {
@@ -930,57 +1119,67 @@ export class CityBuilder {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-    const mat = new THREE.LineBasicMaterial({
+    this.rainMat = new THREE.LineBasicMaterial({
       color: 0x9ab8d8,
       transparent: true,
       opacity: 0.28,
       depthWrite: false
     });
 
-    this.rainLines = new THREE.LineSegments(geo, mat);
+    this.rainLines = new THREE.LineSegments(geo, this.rainMat);
     this.rainPositions = geo.attributes.position;
     this.scene.add(this.rainLines);
   }
 
-  update(dt, focusX, focusZ) {
+  update(dt, focusX, focusZ, weatherRainStrength = 0.8) {
     if (this.waterPBR) {
       this.waterPBR.map.offset.y += dt * 0.035;
       this.waterPBR.normalMap.offset.y += dt * 0.055;
     }
 
+    // Cycle central avenue traffic signals every 8 seconds
     this.trafficLightTimer += dt;
-    if (this.trafficLightTimer > 7.0) {
+    if (this.trafficLightTimer > 8.0) {
       this.trafficLightTimer = 0;
-      for (const b of this.trafficLightBulbs) {
-        b.phase = 1 - b.phase;
-        if (b.phase === 0) b.mat.color.setRGB(0.25, 2.0, 0.8);
+      this.signalPhase = 1 - this.signalPhase;
+      for (let i = 0; i < this.trafficLightBulbs.length; i++) {
+        const b = this.trafficLightBulbs[i];
+        const isGreen = (this.signalPhase === 0 && b.isNS) || (this.signalPhase === 1 && !b.isNS);
+        if (isGreen) b.mat.color.setRGB(0.25, 2.0, 0.8);
         else b.mat.color.setRGB(2.2, 0.25, 0.25);
       }
     }
 
+    // Scale rain visibility by weather & graphic quality preset
+    const effectiveRain = weatherRainStrength * this.qualityRainRatio;
     if (this.rainLines && this.rainPositions) {
-      this.rainLines.position.set(focusX, 0, focusZ);
-      const arr = this.rainPositions.array;
-      const fallY = dt * 34;
-      const windX = dt * 3.4;
-      for (let i = 0; i < arr.length; i += 6) {
-        arr[i] -= windX;
-        arr[i + 1] -= fallY;
-        arr[i + 3] = arr[i] - 0.14;
-        arr[i + 4] = arr[i + 1] - 1.2;
-        if (arr[i + 1] < 0) {
-          const rx = (Math.random() - 0.5) * 78;
-          const ry = 30 + Math.random() * 4;
-          const rz = (Math.random() - 0.5) * 78;
-          arr[i] = rx;
-          arr[i + 1] = ry;
-          arr[i + 2] = rz;
-          arr[i + 3] = rx - 0.14;
-          arr[i + 4] = ry - 1.2;
-          arr[i + 5] = rz;
+      this.rainLines.visible = effectiveRain > 0.04;
+      if (this.rainLines.visible) {
+        this.rainMat.opacity = Math.min(0.32, effectiveRain * 0.34);
+        this.rainLines.geometry.setDrawRange(0, Math.floor(this.rainCount * effectiveRain) * 2);
+        this.rainLines.position.set(focusX, 0, focusZ);
+        const arr = this.rainPositions.array;
+        const fallY = dt * 34;
+        const windX = dt * 3.4;
+        for (let i = 0; i < arr.length; i += 6) {
+          arr[i] -= windX;
+          arr[i + 1] -= fallY;
+          arr[i + 3] = arr[i] - 0.14;
+          arr[i + 4] = arr[i + 1] - 1.2;
+          if (arr[i + 1] < 0) {
+            const rx = (Math.random() - 0.5) * 78;
+            const ry = 30 + Math.random() * 4;
+            const rz = (Math.random() - 0.5) * 78;
+            arr[i] = rx;
+            arr[i + 1] = ry;
+            arr[i + 2] = rz;
+            arr[i + 3] = rx - 0.14;
+            arr[i + 4] = ry - 1.2;
+            arr[i + 5] = rz;
+          }
         }
+        this.rainPositions.needsUpdate = true;
       }
-      this.rainPositions.needsUpdate = true;
     }
   }
 }
