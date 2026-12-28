@@ -252,17 +252,22 @@ const NITRO_FLAME_MAT = new THREE.MeshBasicMaterial({
   opacity: 0.88
 });
 
-const BEAM_CONE_GEO = new THREE.ConeGeometry(1.75, 10.5, 12, 1, true);
-BEAM_CONE_GEO.rotateX(-Math.PI / 2);
-BEAM_CONE_GEO.translate(0, 0, 5.25);
-const BEAM_CONE_MAT = new THREE.MeshBasicMaterial({
-  color: 0xffe8b5,
-  transparent: true,
-  opacity: 0.11,
-  blending: THREE.AdditiveBlending,
-  depthWrite: false,
-  side: THREE.DoubleSide
-});
+function buildExactQuadGeo(p0, p1, p2, p3) {
+  const geo = new THREE.BufferGeometry();
+  const verts = new Float32Array([
+    p0[0], p0[1], p0[2],
+    p1[0], p1[1], p1[2],
+    p2[0], p2[1], p2[2],
+    p0[0], p0[1], p0[2],
+    p2[0], p2[1], p2[2],
+    p3[0], p3[1], p3[2]
+  ]);
+  const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]);
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
 
 let sharedGlowPoolTex = null;
 function getLightPoolTex() {
@@ -618,11 +623,6 @@ export class Vehicle {
       turn.position.set(side * (w * 0.44), hlY, hlZ);
       g.add(bezel, lens, turn);
       this.headlightLenses.push(lens);
-
-      const beam = new THREE.Mesh(BEAM_CONE_GEO, BEAM_CONE_MAT);
-      beam.position.set(side * w * 0.32, hlY - 0.04, hlZ + 0.04);
-      g.add(beam);
-      this.headlightBeams.push(beam);
     }
 
     const tlY = this.type === 'colectivo' ? 0.88 : this.type === 'pickup' ? 0.86 : 0.72;
@@ -724,34 +724,38 @@ export class Vehicle {
       addPillar(s * cabW * 0.49, baseY, cabRearZ, s * roofW * 0.48, roofY, roofRearZ, 0.09);
     }
 
-    // 3. Transparent Front Windshield (raked plane — swaps to cracked glass when damaged!)
-    const wsDx = roofFrontZ - cabFrontZ;
-    const wsDy = roofY - baseY;
-    const wsLen = Math.hypot(wsDx, wsDy);
-    const wsMesh = new THREE.Mesh(new THREE.PlaneGeometry(cabW * 0.94, wsLen), CLEAR_GLASS_MAT);
-    wsMesh.position.set(0, (baseY + roofY) * 0.5, (cabFrontZ + roofFrontZ) * 0.5);
-    wsMesh.rotation.x = -Math.atan2(Math.abs(wsDx), wsDy);
+    // 3. Exact Tapered Front Windshield (connected directly to A-pillar corners -> swaps to cracked glass!)
+    const hwB = cabW * 0.485;
+    const hwT = roofW * 0.475;
+    const wsGeo = buildExactQuadGeo(
+      [-hwB, baseY, cabFrontZ],
+      [hwB, baseY, cabFrontZ],
+      [hwT, roofY, roofFrontZ],
+      [-hwT, roofY, roofFrontZ]
+    );
+    const wsMesh = new THREE.Mesh(wsGeo, CLEAR_GLASS_MAT);
     g.add(wsMesh);
     this.windshieldMesh = wsMesh;
 
-    // 4. Transparent Rear Window
-    const rwDx = cabRearZ - roofRearZ;
-    const rwLen = Math.hypot(rwDx, wsDy);
-    const rwMesh = new THREE.Mesh(new THREE.PlaneGeometry(cabW * 0.9, rwLen), CLEAR_GLASS_MAT);
-    rwMesh.position.set(0, (baseY + roofY) * 0.5, (cabRearZ + roofRearZ) * 0.5);
-    rwMesh.rotation.y = Math.PI;
-    rwMesh.rotation.x = -Math.atan2(Math.abs(rwDx), wsDy);
+    // 4. Exact Tapered Rear Window / Luneta Trasera (connected directly to C-pillar corners -> 100% flush!)
+    const rwGeo = buildExactQuadGeo(
+      [hwB, baseY, cabRearZ],
+      [-hwB, baseY, cabRearZ],
+      [-hwT, roofY, roofRearZ],
+      [hwT, roofY, roofRearZ]
+    );
+    const rwMesh = new THREE.Mesh(rwGeo, CLEAR_GLASS_MAT);
     g.add(rwMesh);
 
-    // 5. Transparent Left & Right Side Windows
-    const sideLen = (cabFrontZ - cabRearZ) * 0.84;
-    const sideH = roofY - baseY - 0.04;
+    // 5. Exact Flush Trapezoid Left & Right Side Windows (tapered seamlessly along A & C pillars!)
     for (const s of [-1, 1]) {
-      const sw = new THREE.Mesh(new THREE.PlaneGeometry(sideLen, sideH), CLEAR_GLASS_MAT);
-      sw.position.set(s * (cabW * 0.475), baseY + sideH * 0.5, (cabFrontZ + cabRearZ) * 0.5);
-      sw.rotation.y = s * (Math.PI / 2);
-      sw.rotation.z = 0;
-      g.add(sw);
+      const sideGeo = buildExactQuadGeo(
+        [s * hwB, baseY, cabRearZ],
+        [s * hwB, baseY, cabFrontZ],
+        [s * hwT, roofY, roofFrontZ],
+        [s * hwT, roofY, roofRearZ]
+      );
+      g.add(new THREE.Mesh(sideGeo, CLEAR_GLASS_MAT));
     }
 
     // 6. Detailed Interior Cabin visible right through the glass!
@@ -798,19 +802,41 @@ export class Vehicle {
     // Visible seated driver inside the left (Argentine driver side = +X in +Z forward space) seat!
     g.add(this._buildSeatedDriver(cabW * 0.23, baseY - 0.12, seatZ + 0.06, false));
 
-    // Hinged swinging 3D Driver's Door on +X side so player visibly opens/closes it when entering/exiting!
-    const doorLen = Math.min(1.18, (cabFrontZ - cabRearZ) * 0.48);
+    // Flush-contoured Hinged Driver's Door (hidden seamlessly into body when closed, swings out cleanly on enter/exit!)
     const doorPivot = new THREE.Group();
-    doorPivot.position.set(w * 0.5 + 0.015, baseY - 0.24, cabFrontZ - 0.1);
-    const doorSkin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, doorLen), this.bodyMat);
-    doorSkin.position.set(0, 0, -doorLen * 0.5);
-    const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.03, sideH * 0.84, doorLen * 0.88), CLEAR_GLASS_MAT);
-    doorGlass.position.set(-0.02, 0.27 + sideH * 0.42, -doorLen * 0.52);
-    const doorTopFrame = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, doorLen * 0.88), roofMat);
-    doorTopFrame.position.set(-0.02, 0.27 + sideH * 0.84, -doorLen * 0.52);
-    const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.04, 0.16), CHROME_MAT);
-    doorHandle.position.set(0.035, 0.14, -doorLen * 0.78);
+    const hingeX = w * 0.485;
+    const hingeZ = cabFrontZ - 0.06;
+    const doorLen = Math.max(0.75, hingeZ - roofMidZ);
+    const lowerH = Math.min(0.48, baseY - 0.4);
+    doorPivot.position.set(hingeX, baseY, hingeZ);
+
+    const doorSkin = new THREE.Mesh(new THREE.BoxGeometry(0.045, lowerH, doorLen), this.bodyMat);
+    doorSkin.position.set(0, -lowerH * 0.5, -doorLen * 0.5);
+
+    // Sloped door window matching the exact A-pillar -> B-pillar taper!
+    const dXTop = roofW * 0.475 - hingeX;
+    const dXBot = cabW * 0.485 - hingeX;
+    const dZTopFront = roofFrontZ - hingeZ;
+    const dZTopBack = roofMidZ - hingeZ;
+    const dH = roofY - baseY;
+    const doorGlassGeo = buildExactQuadGeo(
+      [dXBot, 0, -doorLen],
+      [dXBot, 0, 0],
+      [dXTop, dH, dZTopFront],
+      [dXTop, dH, dZTopBack]
+    );
+    const doorGlass = new THREE.Mesh(doorGlassGeo, CLEAR_GLASS_MAT);
+
+    // Thin top door rail matching roof contour
+    const topRailLen = Math.max(0.4, dZTopFront - dZTopBack);
+    const doorTopFrame = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, topRailLen), roofMat);
+    doorTopFrame.position.set(dXTop, dH, (dZTopFront + dZTopBack) * 0.5);
+
+    const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.036, 0.14), CHROME_MAT);
+    doorHandle.position.set(0.028, -0.09, -doorLen * 0.78);
+
     doorPivot.add(doorSkin, doorGlass, doorTopFrame, doorHandle);
+    doorPivot.visible = false; // Completely flush with sculpted car silhouette when closed!
     g.add(doorPivot);
     this.driverDoorPivot = doorPivot;
   }
@@ -1184,7 +1210,7 @@ export class Vehicle {
     bar.position.set(0, 0.1, -0.04);
     this.motoHandlebar.add(bar);
 
-    // Round headlight housing & bright lens + beam
+    // Round headlight housing & bright lens (no fake cone!)
     const hlHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.14, 12), CHROME_MAT);
     hlHousing.rotation.x = Math.PI / 2;
     hlHousing.position.set(0, -0.02, 0.14);
@@ -1192,12 +1218,6 @@ export class Vehicle {
     hlLens.position.set(0, -0.02, 0.22);
     this.motoHandlebar.add(hlHousing, hlLens);
     this.headlightLenses.push(hlLens);
-
-    const beam = new THREE.Mesh(BEAM_CONE_GEO, BEAM_CONE_MAT);
-    beam.scale.set(0.68, 0.68, 0.85);
-    beam.position.set(0, -0.05, 0.24);
-    this.motoHandlebar.add(beam);
-    this.headlightBeams.push(beam);
     g.add(this.motoHandlebar);
 
     // Rear taillight & plate
@@ -1375,13 +1395,14 @@ export class Vehicle {
       }
     }
 
-    // Update swinging driver's door animation (auto-closes if car drives off!)
+    // Update swinging driver's door animation (auto-closes if car drives off & hides flush when shut!)
     if (this.driverDoorPivot) {
       if (Math.abs(this.speed) > 3.5 && this.doorOpenTarget > 0) {
         this.doorOpenTarget = 0;
       }
       this.doorOpenAmount += (this.doorOpenTarget - this.doorOpenAmount) * Math.min(1, dt * 11);
-      this.driverDoorPivot.rotation.y = this.doorOpenAmount * 1.08;
+      this.driverDoorPivot.visible = this.doorOpenAmount > 0.02;
+      this.driverDoorPivot.rotation.y = this.doorOpenAmount * 1.05;
     }
 
     const fwdX = Math.sin(this.yaw);

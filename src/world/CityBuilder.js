@@ -98,8 +98,9 @@ export class CityBuilder {
     this.trafficLightTimer = 0;
     this.signalPhase = 0;
 
-    // Animated countryside windmills
+    // Animated countryside windmills & dynamic destructible street props (lamps, signals, bins, trees, fences)
     this.windmillBlades = [];
+    this.breakableProps = [];
 
     // 5x5 Streaming state (25 chunks total, max 9 loaded at once)
     this.loadedZones = new Map();
@@ -370,9 +371,6 @@ export class CityBuilder {
 
         if (type === 'park') {
           this.collisions.addBox(b.cx - 3.4, b.cz - 3.4, b.cx + 3.4, b.cz + 3.4, 2, 'fountain');
-          for (const [ox, oz] of [[-15, -15], [15, -15], [-15, 15], [15, 15], [-16, -6], [16, 6], [-6, 16], [6, -16]]) {
-            this.collisions.addBox(b.cx + ox - 0.6, b.cz + oz - 0.6, b.cx + ox + 0.6, b.cz + oz + 0.6, 6, 'tree');
-          }
         } else if (type === 'garage') {
           addCol(b.cx, b.cz - 14, 42, 9.5, 18, 'garage');
           addCol(b.cx - 22, b.cz + 8, 4, 4.5, 24, 'wall');
@@ -831,6 +829,10 @@ export class CityBuilder {
           const wmSet = new Set(zone.windmills);
           this.windmillBlades = this.windmillBlades.filter((w) => !wmSet.has(w));
         }
+        if (zone.props && zone.props.length) {
+          const propSet = new Set(zone.props);
+          this.breakableProps = this.breakableProps.filter((p) => !propSet.has(p));
+        }
         this.loadedZones.delete(key);
       }
     }
@@ -838,6 +840,12 @@ export class CityBuilder {
 
   _applySignalHeadVisual(head) {
     const sh = this._shared;
+    if (head.broken) {
+      head.redMesh.material = sh.sigRedOff;
+      head.yelMesh.material = sh.sigYelOff;
+      head.grnMesh.material = sh.sigGrnOff;
+      return;
+    }
     // Phase 0: NS green / EW red; 1: NS yellow / EW red; 2: NS red / EW green; 3: NS red / EW yellow
     let state = 'red';
     if (head.isNS) {
@@ -859,6 +867,31 @@ export class CityBuilder {
     const disposableMats = [];
     const zoneSignalHeads = [];
     const zoneWindmills = [];
+    const zoneProps = [];
+
+    const registerBreakable = (propGroup, x, z, radius, breakSpeed, kind, extras = {}) => {
+      const rec = {
+        group: propGroup,
+        x,
+        z,
+        y: propGroup.position.y,
+        radius,
+        breakSpeed,
+        kind,
+        broken: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        spinX: 0,
+        spinZ: 0,
+        fallTime: 0,
+        settled: false,
+        ...extras
+      };
+      this.breakableProps.push(rec);
+      zoneProps.push(rec);
+      return rec;
+    };
 
     const sidewalkT = [];
     const concreteT = [];
@@ -1330,8 +1363,15 @@ export class CityBuilder {
     buildInst(beaconT, sh.beaconGeo, sh.beaconMat, false);
     buildInst(tankT, sh.unitCyl, sh.trimMat, false);
 
-    if (fencePosts.length) {
-      buildInst(fencePosts.map((s) => ({ x: s.x, y: 0.72, z: s.z })), sh.fencePostGeo, sh.woodFenceMat);
+    // Destructible Countryside Wooden Fence Posts (snap on impact!)
+    for (const s of fencePosts) {
+      const pg = new THREE.Group();
+      pg.position.set(s.x, 0.04, s.z);
+      const post = new THREE.Mesh(sh.fencePostGeo, sh.woodFenceMat);
+      post.position.y = 0.68;
+      pg.add(post);
+      group.add(pg);
+      registerBreakable(pg, s.x, s.z, 0.3, 2.4, 'fence');
     }
     if (haySpots.length) {
       buildInst(haySpots.map((s, i) => ({ x: s.x, y: 0.94, z: s.z, rx: Math.PI / 2, ry: i * 0.7 })), sh.hayBaleGeo, sh.hayMat);
@@ -1341,42 +1381,66 @@ export class CityBuilder {
       buildInst(newsSpots.map((s) => ({ x: s.x, y: 2.65, z: s.z })), sh.newsRoofGeo, sh.newsGreenMat);
       buildInst(newsSpots.map((s) => ({ x: s.x, y: 1.25, z: s.z + 0.82 })), sh.newsRackGeo, sh.newsRackMat);
     }
-    if (binSpots.length) {
-      buildInst(binSpots.map((s) => ({ x: s.x, y: 0.74, z: s.z })), sh.binGeo, sh.binMat);
+
+    // Destructible Trash Bins (fly & spin across the street when hit!)
+    for (const s of binSpots) {
+      const bg = new THREE.Group();
+      bg.position.set(s.x, 0.28, s.z);
+      const bin = new THREE.Mesh(sh.binGeo, sh.binMat);
+      bin.position.y = 0.46;
+      bg.add(bin);
+      group.add(bg);
+      registerBreakable(bg, s.x, s.z, 0.42, 2.0, 'bin');
     }
-    if (treeSpots.length) {
-      buildInst(treeSpots.map((s) => ({ x: s.x, y: 1.88, z: s.z })), sh.treeTrunkGeo, sh.trunkMat);
-      buildInst(treeSpots.map((s, i) => ({ x: s.x, y: 4.3, z: s.z, ry: i * 0.9 })), sh.treeCrownGeo, sh.crownMat);
-    }
-    if (jacarandaSpots.length) {
-      buildInst(jacarandaSpots.map((s) => ({ x: s.x, y: 1.88, z: s.z })), sh.treeTrunkGeo, sh.trunkMat);
-      buildInst(jacarandaSpots.map((s, i) => ({ x: s.x, y: 4.35, z: s.z, ry: i * 1.1 })), sh.treeCrownGeo, sh.jacarandaMat);
-    }
+
+    // Destructible Sidewalk, Park & Residential Trees + Jacarandás (solid at low speed, snap at high speed!)
+    const addBreakableTree = (s, crownMat, i) => {
+      const tg = new THREE.Group();
+      tg.position.set(s.x, 0.28, s.z);
+      const trunk = new THREE.Mesh(sh.treeTrunkGeo, sh.trunkMat);
+      trunk.position.y = 1.6;
+      const crown = new THREE.Mesh(sh.treeCrownGeo, crownMat);
+      crown.position.y = 4.02;
+      crown.rotation.y = i * 0.9;
+      tg.add(trunk, crown);
+      group.add(tg);
+      registerBreakable(tg, s.x, s.z, 0.56, 7.2, 'tree');
+    };
+    for (let i = 0; i < treeSpots.length; i++) addBreakableTree(treeSpots[i], sh.crownMat, i);
+    for (let i = 0; i < jacarandaSpots.length; i++) addBreakableTree(jacarandaSpots[i], sh.jacarandaMat, i + 7);
+
     if (eucSpots.length) {
       buildInst(eucSpots.map((s) => ({ x: s.x, y: 3.1, z: s.z })), sh.eucTrunkGeo, sh.trunkMat);
       buildInst(eucSpots.map((s, i) => ({ x: s.x, y: 7.2, z: s.z, ry: i * 0.7 })), sh.eucCrownGeo, sh.crownMat);
     }
-    if (lampSpots.length) {
-      buildInst(lampSpots.map((s) => ({ x: s.px, y: 3.9, z: s.pz })), sh.poleGeo, sh.poleMat);
-      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 1.15, y: 7.7, z: s.pz })), sh.armGeo, sh.poleMat);
-      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 2.1, y: 7.55, z: s.pz })), sh.bulbGeo, sh.bulbMat);
-      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 2.1, y: 0.06, z: s.pz })), sh.poolGeo, sh.poolMat);
 
-      for (const s of lampSpots) {
-        const bx = s.px + s.armDir * 2.1;
-        const halo = new THREE.Sprite(sh.lampHaloMat);
-        halo.position.set(bx, 7.3, s.pz);
-        halo.scale.set(5.4, 5.4, 1);
-        group.add(halo);
-      }
+    // Destructible Streetlamps (snap off, shut off bulb/halo/ground light pool & tumble onto asphalt!)
+    for (const s of lampSpots) {
+      const lg = new THREE.Group();
+      lg.position.set(s.px, 0, s.pz);
+      const pole = new THREE.Mesh(sh.poleGeo, sh.poleMat);
+      pole.position.y = 3.9;
+      const arm = new THREE.Mesh(sh.armGeo, sh.poleMat);
+      arm.position.set(s.armDir * 1.15, 7.7, 0);
+      const bulb = new THREE.Mesh(sh.bulbGeo, sh.bulbMat);
+      bulb.position.set(s.armDir * 2.1, 7.55, 0);
+      const halo = new THREE.Sprite(sh.lampHaloMat);
+      halo.position.set(s.armDir * 2.1, 7.3, 0);
+      halo.scale.set(5.4, 5.4, 1);
+      lg.add(pole, arm, bulb, halo);
+      group.add(lg);
+
+      const pool = new THREE.Mesh(sh.poolGeo, sh.poolMat);
+      pool.position.set(s.px + s.armDir * 2.1, 0.06, s.pz);
+      group.add(pool);
+
+      registerBreakable(lg, s.px, s.pz, 0.42, 4.0, 'lamp', { halo, pool, bulb });
     }
 
-    // Build 3-bulb cantilevered Traffic Lights (both N-S and E-W heads at every signal intersection!)
+    // Destructible 3-Bulb Cantilevered Traffic Signals (snap off & shut down lights on impact!)
     for (const sp of signalSpots) {
       const configs = [
-        // N-S facing signal on SE corner
         { px: sp.rx + sp.offX, pz: sp.rz + sp.offZ, armX: -2.0, armZ: 0, isNS: true },
-        // E-W facing signal on NW corner
         { px: sp.rx - sp.offX, pz: sp.rz - sp.offZ, armX: 0, armZ: 2.0, isNS: false }
       ];
       for (const cfg of configs) {
@@ -1397,7 +1461,6 @@ export class CityBuilder {
         box.position.set(headX, 5.55, headZ);
         sg.add(box);
 
-        // 3 distinct bulbs: Red (top), Yellow (mid), Green (bottom) visible from both sides!
         const redMesh = new THREE.Mesh(sh.signalLensGeo, sh.sigRedOff);
         redMesh.position.set(headX, 6.02, headZ);
         redMesh.scale.set(1.65, 1, 1.65);
@@ -1411,10 +1474,12 @@ export class CityBuilder {
         sg.add(redMesh, yelMesh, grnMesh);
         group.add(sg);
 
-        const headRec = { redMesh, yelMesh, grnMesh, isNS: cfg.isNS };
+        const headRec = { redMesh, yelMesh, grnMesh, isNS: cfg.isNS, broken: false };
         this._applySignalHeadVisual(headRec);
         this.trafficLightHeads.push(headRec);
         zoneSignalHeads.push(headRec);
+
+        registerBreakable(sg, cfg.px, cfg.pz, 0.46, 4.6, 'signal', { signalHead: headRec });
       }
     }
 
@@ -1424,7 +1489,8 @@ export class CityBuilder {
       disposableGeos,
       disposableMats,
       signalHeads: zoneSignalHeads,
-      windmills: zoneWindmills
+      windmills: zoneWindmills,
+      props: zoneProps
     });
   }
 
@@ -1559,6 +1625,155 @@ export class CityBuilder {
           }
         }
         this.rainPositions.needsUpdate = true;
+      }
+    }
+  }
+
+  /**
+   * Real collisions & destruction physics for streetlamps, traffic lights, trash bins,
+   * street/park trees, and wooden rural fence posts!
+   * - On foot: solid circle pushout so the player never walks through poles/bins/trees.
+   * - In vehicles: fast impacts snap & launch props tumbling across the street with sparks & crash SFX;
+   *   slow taps against solid poles/trees bounce realistically!
+   */
+  updateBreakableProps(dt, vehicles, player, onPropBreak = null) {
+    const props = this.breakableProps;
+    const len = props.length;
+    if (!len) return;
+
+    const playerOnFoot = player && player.alive && !player.inVehicle && !player.vehicleAnim;
+
+    for (let i = 0; i < len; i++) {
+      const p = props[i];
+
+      // 1. Animate flying / toppling / settling broken props!
+      if (p.broken) {
+        if (!p.settled) {
+          p.fallTime += dt;
+          p.vy -= 18.5 * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.z += p.vz * dt;
+
+          const floorY = p.kind === 'bin' ? 0.36 : 0.24;
+          if (p.y < floorY) {
+            p.y = floorY;
+            p.vy = -p.vy * 0.26;
+            p.vx *= 0.62;
+            p.vz *= 0.62;
+            p.spinX *= 0.55;
+            p.spinZ *= 0.55;
+            if (Math.abs(p.vy) < 0.7 && Math.hypot(p.vx, p.vz) < 0.6) {
+              p.settled = true;
+              p.vx = p.vy = p.vz = 0;
+            }
+          }
+
+          p.group.position.set(p.x, p.y, p.z);
+          // Clamp tilt once lying flat on asphalt for tall poles/trees
+          if (p.kind === 'lamp' || p.kind === 'signal' || p.kind === 'tree') {
+            p.group.rotation.x = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, p.group.rotation.x + p.spinX * dt));
+            p.group.rotation.z = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, p.group.rotation.z + p.spinZ * dt));
+          } else {
+            p.group.rotation.x += p.spinX * dt;
+            p.group.rotation.z += p.spinZ * dt;
+          }
+        }
+        continue;
+      }
+
+      // 2. Solid collision against Player on foot
+      if (playerOnFoot) {
+        const pdx = player.x - p.x;
+        const pdz = player.z - p.z;
+        const minR = player.radius + p.radius;
+        const dSq = pdx * pdx + pdz * pdz;
+        if (dSq < minR * minR && dSq > 1e-6) {
+          const d = Math.sqrt(dSq);
+          const overlap = minR - d;
+          player.x += (pdx / d) * overlap;
+          player.z += (pdz / d) * overlap;
+          player.mesh.position.set(player.x, player.y, player.z);
+        }
+      }
+
+      // 3. Vehicle Collision & Destruction!
+      for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
+        const v = vehicles[vIdx];
+        if (v.exploded) continue;
+
+        const dx = p.x - v.x;
+        const dz = p.z - v.z;
+        const broadR = v.boundingRadius + p.radius + 0.4;
+        if (dx * dx + dz * dz > broadR * broadR) continue;
+
+        // Exact oriented local-space vehicle box check
+        const sinY = Math.sin(v.yaw);
+        const cosY = Math.cos(v.yaw);
+        const localZ = dx * sinY + dz * cosY;
+        const localX = dx * cosY - dz * sinY;
+        const bx = v.halfW + p.radius;
+        const bz = v.halfL + p.radius;
+
+        if (Math.abs(localX) < bx && Math.abs(localZ) < bz) {
+          const carSpeed = Math.hypot(v.vx, v.vz);
+          const massHelp = Math.min(1.6, Math.max(0.6, v.spec.mass));
+          const effectiveSpeed = carSpeed * massHelp;
+
+          if (effectiveSpeed >= p.breakSpeed) {
+            // SNAP & LAUNCH THE PROP!
+            p.broken = true;
+            const nx = carSpeed > 0.5 ? v.vx / carSpeed : sinY;
+            const nz = carSpeed > 0.5 ? v.vz / carSpeed : cosY;
+            const launch = Math.min(20, 4.5 + carSpeed * 0.72);
+
+            p.vx = nx * launch + (Math.random() - 0.5) * 3.2;
+            p.vz = nz * launch + (Math.random() - 0.5) * 3.2;
+            p.vy = p.kind === 'bin' || p.kind === 'fence' ? 4.8 + Math.random() * 2.5 : 2.8 + Math.random() * 1.6;
+            // Topple away from vehicle impact direction!
+            p.spinX = nz * (3.8 + carSpeed * 0.14);
+            p.spinZ = -nx * (3.8 + carSpeed * 0.14);
+
+            // Shut off streetlamp halo/pool/bulb or traffic signal bulbs immediately!
+            if (p.halo) p.halo.visible = false;
+            if (p.pool) p.pool.visible = false;
+            if (p.bulb) p.bulb.material = this._shared.poleMat;
+            if (p.signalHead) {
+              p.signalHead.broken = true;
+              this._applySignalHeadVisual(p.signalHead);
+            }
+
+            // Realistic impact weight on the vehicle
+            const slowMult = p.kind === 'tree' ? 0.78 : p.kind === 'signal' || p.kind === 'lamp' ? 0.88 : 0.96;
+            v.vx *= slowMult;
+            v.vz *= slowMult;
+            v.speed *= slowMult;
+            v.bounceVel = Math.min(1.8, carSpeed * 0.08);
+            const bumpDmg = p.kind === 'tree' ? 9 : p.kind === 'signal' || p.kind === 'lamp' ? 5 : 1.5;
+            v.takeDamage(bumpDmg, null, 'front');
+            v._spawnSparks(p.kind === 'lamp' || p.kind === 'signal' ? 8 : 4, p.x, p.z);
+
+            if (onPropBreak) onPropBreak(p, v, carSpeed);
+            break;
+          } else {
+            // Slow nudge -> solid elastic pushout so you feel the obstacle!
+            const penX = bx - Math.abs(localX);
+            const penZ = bz - Math.abs(localZ);
+            if (penX < penZ) {
+              const sign = localX >= 0 ? -1 : 1;
+              v.x += cosY * penX * sign;
+              v.z -= sinY * penX * sign;
+            } else {
+              const sign = localZ >= 0 ? -1 : 1;
+              v.x += sinY * penZ * sign;
+              v.z += cosY * penZ * sign;
+            }
+            v.vx *= -0.35;
+            v.vz *= -0.35;
+            v.speed *= -0.35;
+            v.mesh.position.set(v.x, v.y, v.z);
+          }
+        }
       }
     }
   }

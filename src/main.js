@@ -558,13 +558,24 @@ class Game {
       }
     }
 
-    // 8. Player, NPCs, Weapons, Missions, Activities & Rent Accumulation
+    // 8. Player, Breakable Street Props (poles/signals/bins/trees), NPCs, Weapons, Missions & Activities
     if (!policeStatus.arrestingAnim) {
       player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
         this.audio.playImpact(impactSpeed);
         this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
       });
     }
+
+    this.city.updateBreakableProps(dt, this.vehicles, player, (prop, veh, spd) => {
+      if (veh === player.inVehicle) {
+        this.audio.playImpact(Math.max(8, spd));
+        this.engine.addScreenShake(prop.kind === 'tree' ? 0.42 : 0.24, 0.16);
+        if (prop.kind === 'lamp' || prop.kind === 'signal') {
+          this.engine.triggerFlashLight(prop.x, 1.8, prop.z, 0x99d6ff, 8.0, 0.12);
+        }
+        this.npcManager.alertPanic(prop.x, prop.z, 22);
+      }
+    });
 
     this.npcManager.update(
       dt,
