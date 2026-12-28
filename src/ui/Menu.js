@@ -335,8 +335,9 @@ export class Menu {
     this.titleScreen = document.createElement('div');
     this.titleScreen.className = 'screen-title';
     this.titleScreen.innerHTML = `
+      <div class="title-artwork" aria-hidden="true"></div>
       <div class="title-vignette"></div>
-      <div class="title-grain"></div>
+      <div class="title-rain" aria-hidden="true"></div>
 
       <div class="title-layout">
         <aside class="title-rail">
@@ -346,7 +347,7 @@ export class Menu {
               <span class="brand-sub">SIN LEY</span>
             </h1>
             <div class="brand-rule"></div>
-            <p class="brand-meta">Buenos Aires · Río de la Plata · Diciembre 2001</p>
+            <p class="brand-meta">Buenos Aires · Río de la Plata · 2001</p>
           </div>
 
           <nav class="title-nav" id="title-nav" aria-label="Menú principal">

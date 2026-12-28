@@ -269,13 +269,13 @@ export class CityBuilder {
         });
       }),
       neonConfigs: [
-        { text: 'KIOSCO 24HS', bg: '#0c1220', fg: '#4de8ff', bd: '#4de8ff', glowHex: 0x4de8ff },
+        { text: 'KIOSCO 24 HS', bg: '#260b0a', fg: '#f5dec0', bd: '#c94136', glowHex: 0xc94136 },
+        { text: 'BAR - BILLARES', bg: '#1c1509', fg: '#f4c65d', bd: '#f4c65d', glowHex: 0xf4c65d },
+        { text: 'COMPRO ORO', bg: '#241e09', fg: '#f2d04e', bd: '#f2d04e', glowHex: 0xf2d04e },
+        { text: 'ESTACIONAMIENTO', bg: '#1a1a16', fg: '#ece3c2', bd: '#b8aa7a', glowHex: 0xd9cca0 },
         { text: 'HOTEL BAIRES', bg: '#1e0814', fg: '#ff4d79', bd: '#ff4d79', glowHex: 0xff4d79 },
-        { text: 'TEATRO SUR', bg: '#201306', fg: '#ffc44d', bd: '#ffc44d', glowHex: 0xffc44d },
         { text: 'PIZZERÍA', bg: '#1c0a06', fg: '#ff7038', bd: '#ffd166', glowHex: 0xff7038 },
-        { text: 'BAR EL SUR', bg: '#081c16', fg: '#47f5aa', bd: '#47f5aa', glowHex: 0x47f5aa },
-        { text: 'CAMBIO $', bg: '#0a1e10', fg: '#68ff7a', bd: '#68ff7a', glowHex: 0x68ff7a },
-        { text: 'ALMACÉN', bg: '#1c140a', fg: '#ffd460', bd: '#ff8a3d', glowHex: 0xffb347 }
+        { text: 'TEATRO SUR', bg: '#201306', fg: '#ffc44d', bd: '#ffc44d', glowHex: 0xffc44d }
       ]
     };
   }

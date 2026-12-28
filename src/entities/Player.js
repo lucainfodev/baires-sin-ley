@@ -93,20 +93,22 @@ export class Player {
     this.bodyPivot = new THREE.Group();
     root.add(this.bodyPivot);
 
-    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x1a1e26, roughness: 0.44, metalness: 0.22 });
-    const collarMat = new THREE.MeshStandardMaterial({ color: 0x11141a, roughness: 0.52 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: 0x454e5c, roughness: 0.82 });
+    // Default protagonist palette matched to the cover artwork:
+    // Brown leather jacket, charcoal open shirt, classic blue jeans, brown leather boots!
+    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x6e4124, roughness: 0.48, metalness: 0.14 });
+    const collarMat = new THREE.MeshStandardMaterial({ color: 0x522e18, roughness: 0.54 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 0.82 });
     this.jacketMat = leatherMat;
     this.shirtMat = shirtMat;
     this.outfitIndex = 0;
-    const jeansMat = new THREE.MeshStandardMaterial({ color: 0x1f2d40, roughness: 0.85 });
+    const jeansMat = new THREE.MeshStandardMaterial({ color: 0x2c4b68, roughness: 0.84 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.72 });
     const faceMat = new THREE.MeshStandardMaterial({ map: this._makeFaceTexture(), roughness: 0.72 });
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x171310, roughness: 0.88 });
-    const beltMat = new THREE.MeshStandardMaterial({ color: 0x161412, roughness: 0.6 });
+    const beltMat = new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.6 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xbec6d2, metalness: 0.85, roughness: 0.25 });
-    const bootMat = new THREE.MeshStandardMaterial({ color: 0x161518, roughness: 0.68 });
-    const soleMat = new THREE.MeshStandardMaterial({ color: 0x3b3f47, roughness: 0.9 });
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x523622, roughness: 0.68 });
+    const soleMat = new THREE.MeshStandardMaterial({ color: 0x281e18, roughness: 0.9 });
     const gunBodyMat = new THREE.MeshStandardMaterial({ color: 0x22262e, metalness: 0.78, roughness: 0.32 });
     const gunGripMat = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.85 });
 
@@ -343,6 +345,7 @@ export class Player {
 
   cycleOutfit() {
     const outfits = [
+      { name: 'Campera de Cuero Marrón (Clásica)', jacket: 0x6e4124, shirt: 0x24262b },
       { name: 'Campera de Cuero Negra', jacket: 0x1a1e26, shirt: 0x454e5c },
       { name: 'Piloto Noir Gris Porteño', jacket: 0x454c57, shirt: 0x1b2029 },
       { name: 'Campera Bordo de Barrio', jacket: 0x5e1e26, shirt: 0xd0d4dc }
@@ -356,6 +359,7 @@ export class Player {
 
   applyOutfitIndex(idx) {
     const outfits = [
+      { jacket: 0x6e4124, shirt: 0x24262b },
       { jacket: 0x1a1e26, shirt: 0x454e5c },
       { jacket: 0x454c57, shirt: 0x1b2029 },
       { jacket: 0x5e1e26, shirt: 0xd0d4dc }

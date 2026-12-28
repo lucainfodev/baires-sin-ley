@@ -49,14 +49,15 @@
 }
 
 :root {
-  --noir-bg: #070a10;
-  --noir-surface: rgba(10, 14, 22, 0.88);
-  --noir-border: rgba(212, 224, 240, 0.16);
-  --noir-ink: #f1f4f8;
-  --noir-muted: #9aa9be;
-  --noir-amber: #e8b84b;
+  --noir-bg: #080b0f;
+  --noir-surface: rgba(10, 13, 18, 0.9);
+  --noir-border: rgba(236, 224, 198, 0.18);
+  --noir-ink: #f0ece2;
+  --noir-muted: #9aa7b6;
+  --noir-amber: #f0be4f;
+  --noir-brick: #b83b30;
   --noir-red: #df3b3b;
-  --noir-blue: #3f96eb;
+  --noir-blue: #4698e8;
   --noir-green: #4ed178;
 }
 
@@ -642,29 +643,69 @@ button:focus-visible {
   transition: opacity 0.15s ease-out;
 }
 
-/* ==================== 1. AAA ASYMMETRIC TITLE SCREEN ==================== */
+/* ==================== 1. AAA ASYMMETRIC TITLE SCREEN (COVER ARTWORK) ==================== */
 .screen-title {
   position: absolute;
   inset: 0;
   pointer-events: auto;
+  overflow: hidden;
+  background: #080b0f;
 }
 
+.title-artwork {
+  position: absolute;
+  inset: -2%;
+  background-image: url("/assets/images/fondo_img_menu.jpeg");
+  background-size: cover;
+  background-position: 64% center;
+  background-repeat: no-repeat;
+  animation: artworkDrift 28s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes artworkDrift {
+  from {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  to {
+    transform: scale(1.045) translate3d(-1.2%, -0.6%, 0);
+  }
+}
+
+/* Tailored mask matching the artwork's dark left shadow so Falcon, Protagonist, Kiosco, Bus & Obelisco pop cleanly */
 .title-vignette {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgba(6, 9, 15, 0.94) 0%, rgba(6, 9, 15, 0.78) 32%, rgba(6, 9, 15, 0.18) 64%, rgba(6, 9, 15, 0.42) 100%),
-    linear-gradient(180deg, rgba(6, 9, 15, 0.55) 0%, transparent 18%, transparent 82%, rgba(6, 9, 15, 0.72) 100%);
+    linear-gradient(90deg, rgba(7, 10, 14, 0.96) 0%, rgba(7, 10, 14, 0.84) 24%, rgba(7, 10, 14, 0.28) 44%, rgba(7, 10, 14, 0.04) 68%, rgba(7, 10, 14, 0.34) 100%),
+    linear-gradient(180deg, rgba(7, 10, 14, 0.42) 0%, transparent 16%, transparent 82%, rgba(7, 10, 14, 0.72) 100%);
   pointer-events: none;
 }
 
-.title-grain {
+/* Subtle diagonal rainy atmosphere glaze over the illustrated Buenos Aires street */
+.title-rain {
   position: absolute;
-  inset: 0;
-  opacity: 0.04;
+  inset: -20%;
   pointer-events: none;
-  background-image: repeating-radial-gradient(circle at 17% 32%, #fff 0, #000 1px, transparent 2px);
-  background-size: 6px 6px;
+  opacity: 0.09;
+  background-image: repeating-linear-gradient(
+    -76deg,
+    transparent 0px,
+    transparent 28px,
+    rgba(195, 222, 245, 0.55) 28px,
+    rgba(195, 222, 245, 0.55) 29px
+  );
+  background-size: 160px 160px;
+  animation: rainFall 1.3s linear infinite;
+}
+
+@keyframes rainFall {
+  from {
+    transform: translate3d(0, -160px, 0);
+  }
+  to {
+    transform: translate3d(-38px, 0, 0);
+  }
 }
 
 .title-layout {
@@ -675,12 +716,12 @@ button:focus-visible {
   display: flex;
   justify-content: space-between;
   align-items: stretch;
-  padding: clamp(28px, 5vh, 54px) clamp(28px, 5vw, 64px);
-  gap: 40px;
+  padding: clamp(28px, 5vh, 52px) clamp(28px, 4.5vw, 58px);
+  gap: 36px;
 }
 
 .title-rail {
-  width: min(410px, 44vw);
+  width: min(375px, 38vw);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -712,28 +753,31 @@ button:focus-visible {
 
 .brand-top {
   font-size: clamp(4.2rem, 8.2vw, 5.9rem);
-  color: #f4f6fa;
+  color: #f3efe4;
+  text-shadow: 0 6px 24px rgba(0, 0, 0, 0.75);
 }
 
 .brand-sub {
   font-size: clamp(4.2rem, 8.2vw, 5.9rem);
   color: var(--noir-amber);
+  text-shadow: 0 6px 26px rgba(0, 0, 0, 0.85);
 }
 
 .brand-rule {
-  margin-top: 16px;
-  width: 72px;
-  height: 2px;
-  background: var(--noir-amber);
+  margin-top: 14px;
+  width: 82px;
+  height: 3px;
+  background: linear-gradient(90deg, var(--noir-amber) 0%, var(--noir-brick) 100%);
 }
 
 .brand-meta {
   margin-top: 10px;
   font-size: 16px;
-  font-weight: 400;
+  font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--noir-muted);
+  color: #c2bab0;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
 }
 
 .title-nav {
@@ -818,17 +862,17 @@ button:focus-visible {
   color: #7d8da3;
 }
 
-/* Right-side live translucent drawer on Title Screen */
+/* Right-side drawer styled after the warm Bar-Billares / Noir Ink palette */
 .title-drawer {
   align-self: center;
-  width: min(640px, 54vw);
+  width: min(620px, 54vw);
   max-height: 82vh;
   overflow-y: auto;
-  background: rgba(9, 13, 21, 0.88);
-  border: 1px solid var(--noir-border);
-  backdrop-filter: blur(10px);
+  background: rgba(9, 12, 16, 0.92);
+  border: 1px solid rgba(240, 190, 79, 0.34);
+  backdrop-filter: blur(12px);
   padding: 26px 30px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.82);
 }
 
 .drawer-head {
