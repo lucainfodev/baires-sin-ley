@@ -53,6 +53,9 @@ export class Player {
     this.reloadAnimDur = 1.0;
     this.landingSquash = 0;
     this.jumpLeadSide = 1;
+    this.hitFlinchTimer = 0;
+    this.hitFlinchSide = 1;
+    this.knockdownSpinSide = 1;
     this.prevYaw = 0;
     this.turnBank = 0;
 
@@ -676,6 +679,13 @@ export class Player {
         this.yaw = v.yaw;
         this.bodyPivot.position.y = 0;
       }
+      // Additive visceral gunshot hit-flinch jerk on torso & head!
+      if (this.hitFlinchTimer > 0) {
+        const fl = Math.sin((this.hitFlinchTimer / 0.24) * Math.PI);
+        this.upperBody.rotation.x -= fl * 0.26;
+        this.upperBody.rotation.y += fl * this.hitFlinchSide * 0.24;
+        this.headGroup.rotation.x -= fl * 0.34;
+      }
     }
 
     this.mesh.position.set(this.x, this.y, this.z);
@@ -725,6 +735,9 @@ export class Player {
   takeDamage(amount) {
     if (!this.alive) return;
     this.damageFlash = 1.0;
+    if (!this.inVehicle && amount >= 3) {
+      this.triggerHitFlinch();
+    }
 
     if (this.armor > 0) {
       const absorbed = Math.min(this.armor, amount * 0.7);
@@ -739,6 +752,11 @@ export class Player {
       this.health = 0;
       this.alive = false;
     }
+  }
+
+  triggerHitFlinch() {
+    this.hitFlinchTimer = 0.24;
+    this.hitFlinchSide = Math.random() > 0.5 ? 1 : -1;
   }
 
   reset(spawnX = -188, spawnZ = 122) {
@@ -768,6 +786,7 @@ export class Player {
     this.vehicleAnim = null;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
+    this.hitFlinchTimer = 0;
     this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
     this.leftLeg.rotation.set(0, 0, 0);
@@ -791,14 +810,15 @@ export class Player {
     pushX /= pLen;
     pushZ /= pLen;
 
-    const launchSpeed = Math.min(18, 7.5 + impactSpeed * 0.62);
+    const launchSpeed = Math.min(18.5, 7.8 + impactSpeed * 0.65);
     this.vx = pushX * launchSpeed;
     this.vz = pushZ * launchSpeed;
-    this.vy = Math.min(6.8, 3.8 + impactSpeed * 0.16);
+    this.vy = Math.min(7.4, 4.1 + impactSpeed * 0.19);
     this.grounded = false;
 
-    this.knockdownTimer = 0.78;
-    this.hitVehicleCooldown = 1.15;
+    this.knockdownTimer = 1.15;
+    this.knockdownSpinSide = Math.random() > 0.5 ? 1 : -1;
+    this.hitVehicleCooldown = 1.35;
     this.dodgeTimer = 0;
 
     // Face toward the impact so knockdown tilts backward naturally
@@ -823,6 +843,7 @@ export class Player {
     if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 7.5);
     if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
     if (this.landingSquash > 0) this.landingSquash = Math.max(0, this.landingSquash - dt * 6.5);
+    if (this.hitFlinchTimer > 0) this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
 
     if (!this.alive) return;
 
@@ -1067,14 +1088,55 @@ export class Player {
     const aimPitch = Math.max(-0.72, Math.min(0.58, camPitch));
 
     if (this.knockdownTimer > 0) {
-      const t = this.knockdownTimer / 0.78;
-      this.bodyPivot.rotation.x = -Math.sin(t * Math.PI) * 1.15;
-      this.bodyPivot.rotation.z *= 0.85;
-      this.upperBody.rotation.y *= 0.85;
-      this.leftArm.rotation.x = -1.2;
-      this.rightArm.rotation.x = -1.2;
-      this.leftLeg.rotation.x = 0.55;
-      this.rightLeg.rotation.x = -0.35;
+      // Genuine 3-Stage Car-Hit Ragdoll Tumble -> Asphalt Skid -> Athletic Push-Up Recovery!
+      const kRate = Math.min(1, dt * 12);
+      if (!this.grounded) {
+        // Stage 1: Airborne spin & flailing limbs!
+        const flail = Math.sin(this.idleTime * 19);
+        this.bodyPivot.rotation.x -= dt * 5.8;
+        this.bodyPivot.rotation.z += (this.knockdownSpinSide * 0.52 - this.bodyPivot.rotation.z) * kRate;
+        this.upperBody.rotation.y += (this.knockdownSpinSide * 0.35 - this.upperBody.rotation.y) * kRate;
+        this.leftArm.rotation.x = -2.1 + flail * 0.7;
+        this.rightArm.rotation.x = -1.9 - flail * 0.7;
+        this.leftArm.rotation.z = -0.65;
+        this.rightArm.rotation.z = 0.65;
+        this.leftForearm.rotation.x = -0.55;
+        this.rightForearm.rotation.x = -0.55;
+        this.leftLeg.rotation.x = -0.45 + flail * 0.55;
+        this.rightLeg.rotation.x = 0.45 - flail * 0.55;
+        this.leftKnee.rotation.x = 0.85;
+        this.rightKnee.rotation.x = 0.75;
+      } else if (this.knockdownTimer > 0.44) {
+        // Stage 2: Hard asphalt slam & friction skid flat on back!
+        this.bodyPivot.rotation.x += (-1.48 - this.bodyPivot.rotation.x) * kRate;
+        this.bodyPivot.rotation.z += (this.knockdownSpinSide * 0.14 - this.bodyPivot.rotation.z) * kRate;
+        this.bodyPivot.position.y += (0.14 - this.bodyPivot.position.y) * kRate;
+        this.upperBody.rotation.x += (0 - this.upperBody.rotation.x) * kRate;
+        this.leftArm.rotation.x += (-0.45 - this.leftArm.rotation.x) * kRate;
+        this.rightArm.rotation.x += (-0.3 - this.rightArm.rotation.x) * kRate;
+        this.leftArm.rotation.z += (-0.52 - this.leftArm.rotation.z) * kRate;
+        this.rightArm.rotation.z += (0.58 - this.rightArm.rotation.z) * kRate;
+        this.leftLeg.rotation.x += (0.2 - this.leftLeg.rotation.x) * kRate;
+        this.rightLeg.rotation.x += (-0.1 - this.rightLeg.rotation.x) * kRate;
+        this.leftKnee.rotation.x += (0.42 - this.leftKnee.rotation.x) * kRate;
+        this.rightKnee.rotation.x += (0.22 - this.rightKnee.rotation.x) * kRate;
+      } else {
+        // Stage 3: Athletic push-up off one knee back to standing!
+        const p = 1 - this.knockdownTimer / 0.44;
+        const ease = p * p * (3 - 2 * p);
+        this.bodyPivot.rotation.x += ((-1.48 * (1 - ease)) - this.bodyPivot.rotation.x) * kRate;
+        this.bodyPivot.rotation.z *= 0.85;
+        this.bodyPivot.position.y += ((0.14 * (1 - ease) - Math.sin(p * Math.PI) * 0.22) - this.bodyPivot.position.y) * kRate;
+        this.upperBody.rotation.x += ((Math.sin(p * Math.PI) * 0.55) - this.upperBody.rotation.x) * kRate;
+        this.leftArm.rotation.x += ((-0.95 * Math.sin(p * Math.PI)) - this.leftArm.rotation.x) * kRate;
+        this.rightArm.rotation.x += ((-0.85 * Math.sin(p * Math.PI)) - this.rightArm.rotation.x) * kRate;
+        this.leftArm.rotation.z *= 0.82;
+        this.rightArm.rotation.z *= 0.82;
+        this.leftLeg.rotation.x += ((-0.85 * Math.sin(p * Math.PI)) - this.leftLeg.rotation.x) * kRate;
+        this.leftKnee.rotation.x += ((1.25 * Math.sin(p * Math.PI)) - this.leftKnee.rotation.x) * kRate;
+        this.rightLeg.rotation.x += ((0.35 * Math.sin(p * Math.PI)) - this.rightLeg.rotation.x) * kRate;
+        this.rightKnee.rotation.x += ((0.75 * Math.sin(p * Math.PI)) - this.rightKnee.rotation.x) * kRate;
+      }
     } else if (this.dodgeTimer > 0) {
       const progress = 1 - this.dodgeTimer / 0.36;
       this.bodyPivot.rotation.x = progress * Math.PI * 2;
@@ -1259,6 +1321,13 @@ export class Player {
           this.leftForearm.rotation.x += (-0.18 - this.leftForearm.rotation.x) * lerpRate;
           this.rightForearm.rotation.x += (-0.18 - this.rightForearm.rotation.x) * lerpRate;
         }
+      }
+      // Additive visceral gunshot hit-flinch jerk on torso & head!
+      if (this.hitFlinchTimer > 0) {
+        const fl = Math.sin((this.hitFlinchTimer / 0.24) * Math.PI);
+        this.upperBody.rotation.x -= fl * 0.26;
+        this.upperBody.rotation.y += fl * this.hitFlinchSide * 0.24;
+        this.headGroup.rotation.x -= fl * 0.34;
       }
     }
 

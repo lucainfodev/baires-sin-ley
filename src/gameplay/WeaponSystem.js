@@ -386,7 +386,15 @@ export class WeaponSystem {
 
       const finalDmg = isHeadshot ? this.current.damage * 2.0 : this.current.damage;
       if (onHitCallback) {
-        const res = onHitCallback(hitType, hitTarget, hitPoint, finalDmg, isHeadshot);
+        const res = onHitCallback(
+          hitType,
+          hitTarget,
+          hitPoint,
+          finalDmg,
+          isHeadshot,
+          this._fireRayDir.x,
+          this._fireRayDir.z
+        );
         if (hitType === 'npc' || hitType === 'police_officer' || hitType === 'vehicle') {
           anyActorHit = true;
           if (isHeadshot) anyCrit = true;

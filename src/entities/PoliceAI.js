@@ -52,6 +52,21 @@ export class PoliceOfficer {
     this.fireCooldown = 0.9 + Math.random() * 0.7 + spawnDelay;
     this.tackleCooldown = 0.65;
     this.cuffPhase = 0;
+    this.recoilKick = 0;
+    this.hitStaggerTimer = 0;
+    this.hitDirX = 0;
+    this.hitDirZ = 1;
+    this.ragActive = false;
+    this.ragVx = 0;
+    this.ragVy = 0;
+    this.ragVz = 0;
+    this.ragPitch = 0;
+    this.ragRoll = 0;
+    this.ragSpinX = 0;
+    this.ragSpinZ = 0;
+    this.ragBounced = false;
+    this.ragTime = 0;
+    this.ragFaceUp = -1;
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
@@ -80,9 +95,9 @@ export class PoliceOfficer {
     badge.position.set(0.11, 0.46, 0.16);
     this.upperBody.add(torso, vest, belt, badge);
 
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.67, 0);
-    this.upperBody.add(headGroup);
+    this.headGroup = new THREE.Group();
+    this.headGroup.position.set(0, 0.67, 0);
+    this.upperBody.add(this.headGroup);
 
     const neck = new THREE.Mesh(HUMAN_GEO.neck, COP_SKIN_MAT);
     neck.position.y = 0.05;
@@ -103,7 +118,7 @@ export class PoliceOfficer {
     const capBadge = new THREE.Mesh(COP_BADGE_GEO, COP_GOLD_MAT);
     capBadge.scale.setScalar(0.62);
     capBadge.position.set(0, 0.35, 0.135);
-    headGroup.add(neck, head, nose, earL, earR, capTop, capBrim, capBadge);
+    this.headGroup.add(neck, head, nose, earL, earR, capTop, capBrim, capBadge);
 
     const makeLeg = (ox) => {
       const p = new THREE.Group();
@@ -161,19 +176,135 @@ export class PoliceOfficer {
     return g;
   }
 
-  takeDamage(amount) {
+  takeDamage(amount, hitDirX = 0, hitDirZ = 0, isHeadshot = false) {
     if (!this.alive) return false;
     this.hp -= amount;
+    const dLen = Math.hypot(hitDirX, hitDirZ);
+    if (dLen > 0.01) {
+      this.hitDirX = hitDirX / dLen;
+      this.hitDirZ = hitDirZ / dLen;
+    } else {
+      this.hitDirX = -Math.sin(this.yaw);
+      this.hitDirZ = -Math.cos(this.yaw);
+    }
+
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
-      this.deathTimer = 10;
-      this.mesh.rotation.x = Math.PI / 2;
-      this.mesh.position.y = 0.42;
+      this.deathTimer = 14;
       this.marker.visible = false;
+      const kick = isHeadshot ? 5.8 : Math.min(6.2, 2.8 + amount * 0.05);
+      this._launchRagdoll(this.hitDirX * kick, isHeadshot ? 2.5 : 1.4, this.hitDirZ * kick, false);
       return true;
     }
+
+    // Visceral bullet hit-stagger!
+    this.hitStaggerTimer = 0.34;
+    this.fireCooldown = Math.max(this.fireCooldown, 0.35);
     return false;
+  }
+
+  _launchRagdoll(vx, vy, vz, isVehicleHit = false) {
+    this.ragActive = true;
+    this.ragTime = 0;
+    this.ragBounced = false;
+    this.ragVx = vx;
+    this.ragVy = vy;
+    this.ragVz = vz;
+    const spd = Math.hypot(vx, vz);
+    if (spd > 0.5) this.yaw = Math.atan2(-vx, -vz);
+    this.ragFaceUp = isVehicleHit ? (Math.random() > 0.35 ? -1 : 1) : -1;
+    this.ragPitch = 0;
+    this.ragRoll = (Math.random() - 0.5) * 0.35;
+    this.ragSpinX = isVehicleHit
+      ? this.ragFaceUp * (6.2 + Math.min(6.0, spd * 0.38))
+      : this.ragFaceUp * (3.8 + Math.random() * 1.4);
+    this.ragSpinZ = (Math.random() - 0.5) * (isVehicleHit ? 7.2 : 2.4);
+  }
+
+  _knockbackFromVehicle(vehicle) {
+    const carSpd = Math.hypot(vehicle.vx, vehicle.vz);
+    const dx = this.x - vehicle.x;
+    const dz = this.z - vehicle.z;
+    const dLen = Math.hypot(dx, dz) || 1;
+    const vLen = carSpd || 1;
+    let lx = (vehicle.vx / vLen) * 0.78 + (dx / dLen) * 0.45;
+    let lz = (vehicle.vz / vLen) * 0.78 + (dz / dLen) * 0.45;
+    const lLen = Math.hypot(lx, lz) || 1;
+    lx /= lLen;
+    lz /= lLen;
+    this.hp = 0;
+    this.alive = false;
+    this.deathTimer = 14;
+    this.marker.visible = false;
+    this._launchRagdoll(lx * Math.min(18.5, 5.5 + carSpd * 0.85), Math.min(8.4, 3.2 + carSpd * 0.26), lz * Math.min(18.5, 5.5 + carSpd * 0.85), true);
+  }
+
+  _updateRagdoll(dt, collisions) {
+    if (!this.ragActive) return;
+    this.ragTime += dt;
+    const floorY = 0.14;
+    this.x += this.ragVx * dt;
+    this.z += this.ragVz * dt;
+    this.ragVy -= 23.5 * dt;
+    this.y += this.ragVy * dt;
+
+    if (collisions) {
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+      if (res.hit) {
+        const vn = this.ragVx * res.normalX + this.ragVz * res.normalZ;
+        if (vn < 0) {
+          this.ragVx -= 1.4 * vn * res.normalX;
+          this.ragVz -= 1.4 * vn * res.normalZ;
+          this.ragVx *= 0.65;
+          this.ragVz *= 0.65;
+        }
+      }
+    }
+
+    if (this.y > floorY + 0.02) {
+      this.ragPitch += this.ragSpinX * dt;
+      this.ragRoll += this.ragSpinZ * dt;
+      const flail = Math.sin(this.ragTime * 16);
+      this.leftArm.rotation.x = -1.9 + flail * 0.8;
+      this.rightArm.rotation.x = -1.7 - flail * 0.8;
+      this.leftArm.rotation.z = -0.6 - flail * 0.3;
+      this.rightArm.rotation.z = 0.6 + flail * 0.3;
+      this.leftLeg.rotation.x = -0.45 + flail * 0.6;
+      this.rightLeg.rotation.x = 0.45 - flail * 0.6;
+      this.leftKnee.rotation.x = 0.8 + flail * 0.3;
+      this.rightKnee.rotation.x = 0.7 - flail * 0.3;
+    } else {
+      this.y = floorY;
+      if (!this.ragBounced && this.ragVy < -3.6) {
+        this.ragBounced = true;
+        this.ragVy = Math.min(3.6, -this.ragVy * 0.34);
+        this.ragVx *= 0.56;
+        this.ragVz *= 0.56;
+      } else {
+        this.ragVy = 0;
+        const drag = Math.exp(-8.5 * dt);
+        this.ragVx *= drag;
+        this.ragVz *= drag;
+        const targetPitch = this.ragFaceUp * (Math.PI * 0.48);
+        this.ragPitch += (targetPitch - this.ragPitch) * Math.min(1, dt * 11);
+        this.ragRoll += (0 - this.ragRoll) * Math.min(1, dt * 9);
+        const s = Math.min(1, dt * 8);
+        this.leftArm.rotation.z += (-0.48 - this.leftArm.rotation.z) * s;
+        this.rightArm.rotation.z += (0.52 - this.rightArm.rotation.z) * s;
+        this.leftKnee.rotation.x += (0.35 - this.leftKnee.rotation.x) * s;
+        if (Math.hypot(this.ragVx, this.ragVz) < 0.08 && Math.abs(this.ragPitch - targetPitch) < 0.04) {
+          this.ragActive = false;
+        }
+      }
+    }
+
+    this.bodyPivot.rotation.set(this.ragPitch, 0, this.ragRoll);
+    this.bodyPivot.position.y = 0.06;
+    this.mesh.position.set(this.x, this.y, this.z);
+    this.mesh.rotation.y = this.yaw;
   }
 
   /**
@@ -187,13 +318,18 @@ export class PoliceOfficer {
     this.yaw = Math.atan2(player.x - this.x, player.z - this.z);
 
     this.cuffPhase += dt * 7.5;
-    this.bodyPivot.position.y += (-0.42 - this.bodyPivot.position.y) * Math.min(1, dt * 9);
-    this.bodyPivot.rotation.x += (0.38 - this.bodyPivot.rotation.x) * Math.min(1, dt * 9);
-    this.leftLeg.rotation.x = -0.85;
-    this.rightLeg.rotation.x = 0.65;
-    const cuffSwing = Math.sin(this.cuffPhase) * 0.22;
-    this.leftArm.rotation.x = -1.15 + cuffSwing;
-    this.rightArm.rotation.x = -1.15 - cuffSwing;
+    this.bodyPivot.position.y += (-0.36 - this.bodyPivot.position.y) * Math.min(1, dt * 9);
+    this.upperBody.rotation.x += (0.48 - this.upperBody.rotation.x) * Math.min(1, dt * 9);
+    this.upperBody.rotation.y *= 0.85;
+    this.leftLeg.rotation.x = -0.92;
+    this.leftKnee.rotation.x = 1.48;
+    this.rightLeg.rotation.x = 0.55;
+    this.rightKnee.rotation.x = 1.25;
+    const cuffSwing = Math.sin(this.cuffPhase) * 0.24;
+    this.leftArm.rotation.x = -1.18 + cuffSwing;
+    this.rightArm.rotation.x = -1.18 - cuffSwing;
+    this.leftForearm.rotation.x = -0.45;
+    this.rightForearm.rotation.x = -0.45;
     this.gun.visible = false;
     this.marker.visible = false;
 
@@ -203,26 +339,49 @@ export class PoliceOfficer {
 
   update(dt, player, wantedStars, collisions, vehicles, onOfficerShoot) {
     if (!this.alive) {
+      this._updateRagdoll(dt, collisions);
       this.deathTimer -= dt;
       return { distToPlayer: Infinity, hasLOS: false, tackledPlayer: false };
     }
 
     this.marker.rotation.y += dt * 3.5;
     this.tackleCooldown = Math.max(0, this.tackleCooldown - dt);
+    if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 8);
 
-    // Can be run over by fast vehicles
+    // Can be sent flying by fast vehicles!
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.exploded) continue;
       const spd = Math.hypot(v.vx, v.vz);
-      if (spd < 6.0) continue;
+      if (spd < 5.0) continue;
       const dx = this.x - v.x;
       const dz = this.z - v.z;
-      const hitR = v.halfW + 0.72;
+      const hitR = v.halfW + 0.78;
       if (dx * dx + dz * dz < hitR * hitR) {
-        this.takeDamage(200);
+        this._knockbackFromVehicle(v);
         return { distToPlayer: Infinity, hasLOS: false, tackledPlayer: false };
       }
+    }
+
+    // Active bullet hit-stagger flinch!
+    if (this.hitStaggerTimer > 0) {
+      this.hitStaggerTimer = Math.max(0, this.hitStaggerTimer - dt);
+      const t = this.hitStaggerTimer / 0.34;
+      const pulse = Math.sin(t * Math.PI);
+      this.x += this.hitDirX * (2.2 * t) * dt;
+      this.z += this.hitDirZ * (2.2 * t) * dt;
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+
+      this.upperBody.rotation.x = -0.42 * pulse;
+      this.upperBody.rotation.y = (this.hitDirX >= 0 ? 0.32 : -0.32) * pulse;
+      this.headGroup.rotation.x = -0.45 * pulse;
+      this.rightArm.rotation.x = -1.1 - 0.35 * pulse;
+      this.leftArm.rotation.x = -0.95 * pulse;
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+      return { distToPlayer: Math.hypot(player.x - this.x, player.z - this.z), hasLOS: false, tackledPlayer: false };
     }
 
     const dx = player.x - this.x;
@@ -240,7 +399,7 @@ export class PoliceOfficer {
 
     let tackledPlayer = false;
 
-    // Sprint in pursuit! Slightly slower than player sprint so player can outrun/dodge!
+    // Sprint in pursuit with full athletic lean, torso counter-twist & pumping knees!
     if (dist > 1.75) {
       const chaseSpeed = dist > 10 ? 5.95 : 5.35;
       this.x += (dx / dist) * chaseSpeed * dt;
@@ -249,20 +408,32 @@ export class PoliceOfficer {
       this.x = res.x;
       this.z = res.z;
 
-      this.walkCycle += dt * 11.0;
-      const swing = Math.sin(this.walkCycle) * 0.58;
-      this.leftLeg.rotation.x = swing;
-      this.rightLeg.rotation.x = -swing;
-      this.leftKnee.rotation.x = Math.max(0.08, -swing * 1.15);
-      this.rightKnee.rotation.x = Math.max(0.08, swing * 1.15);
-      this.leftArm.rotation.x = -swing * 0.72;
-      this.leftForearm.rotation.x = -0.35;
+      this.walkCycle += dt * 11.4;
+      const s = Math.sin(this.walkCycle);
+      const c = Math.cos(this.walkCycle);
+      this.leftLeg.rotation.x = s * 0.64;
+      this.rightLeg.rotation.x = -s * 0.64;
+      this.leftKnee.rotation.x = Math.max(0.08, (-s * 0.64 + Math.max(0, c) * 0.3) * 1.2);
+      this.rightKnee.rotation.x = Math.max(0.08, (s * 0.64 + Math.max(0, -c) * 0.3) * 1.2);
+      this.bodyPivot.rotation.z = s * 0.055;
+      this.upperBody.position.y = 0.84 + Math.abs(c) * 0.045;
+      this.upperBody.rotation.x = 0.22;
+      this.upperBody.rotation.y = -s * 0.2;
+      this.leftArm.rotation.x = -s * 0.78;
+      this.leftForearm.rotation.x = -0.58 - Math.max(0, s * 0.35);
     } else {
       this.leftLeg.rotation.x *= 0.82;
       this.rightLeg.rotation.x *= 0.82;
       this.leftKnee.rotation.x *= 0.82;
       this.rightKnee.rotation.x *= 0.82;
+      this.bodyPivot.rotation.z *= 0.82;
+      this.upperBody.rotation.x *= 0.85;
+      this.upperBody.position.y = 0.84;
     }
+
+    this.headGroup.rotation.x *= 0.85;
+    this.leftArm.rotation.z *= 0.85;
+    this.rightArm.rotation.z *= 0.85;
 
     // Physical Tackle / Arrest Trigger when officer reaches player on foot (or trapped slow car)
     const reachDist = player.inVehicle ? 3.5 : player.knockdownTimer > 0 ? 3.1 : 2.25;
@@ -275,20 +446,29 @@ export class PoliceOfficer {
       tackledPlayer = true;
     }
 
-    // Aim weapon & fire on 2+ stars
+    // Two-handed tactical aiming & muzzle recoil kick on 2+ stars, or lunge grab up close!
     this.fireCooldown -= dt;
     if (wantedStars >= 2 && dist > 4.2 && dist < 38 && hasLOS && player.alive) {
-      this.rightArm.rotation.x = -1.42;
+      this.upperBody.rotation.y = 0.16;
+      this.rightArm.rotation.x = -1.46 - this.recoilKick * 0.32;
+      this.rightForearm.rotation.x = -0.06;
+      this.leftArm.rotation.x = -1.12;
+      this.leftForearm.rotation.x = -0.52;
       if (this.fireCooldown <= 0) {
         this.fireCooldown = Math.max(0.75, 1.55 - wantedStars * 0.14) + Math.random() * 0.5;
+        this.recoilKick = 0.9;
         if (onOfficerShoot) onOfficerShoot(this, player);
       }
     } else if (dist < 4.5) {
-      // Lunging/grabbing stance
-      this.rightArm.rotation.x = -1.3;
-      this.leftArm.rotation.x = -1.1;
+      // Aggressive lunge-grab stance closing in for the tackle!
+      this.upperBody.rotation.x = 0.34;
+      this.rightArm.rotation.x = -1.35;
+      this.leftArm.rotation.x = -1.28;
+      this.leftForearm.rotation.x = -0.35;
+      this.rightForearm.rotation.x = -0.35;
     } else {
-      this.rightArm.rotation.x = -0.85;
+      this.rightArm.rotation.x = -0.75;
+      this.rightForearm.rotation.x = -0.45;
     }
 
     this.mesh.position.set(this.x, this.y, this.z);

@@ -90,10 +90,35 @@ export class NPC {
     this.fireCooldown = 0.6 + Math.random() * 0.8;
     this.recoilKick = 0;
     this.deathTimer = 0;
-    this.deathFall = 0; // 0..1 smooth collapse animation!
+    this.deathFall = 0;
     this.beingTreated = false;
     this.homeX = x;
     this.homeZ = z;
+
+    // Individual human personality & walk cadence (no two pedestrians move identically!)
+    this.arch = isHostile ? -1 : Math.floor(Math.random() * 4);
+    this.walkSpeed = isHostile ? 3.5 : 1.78 + Math.random() * 0.72;
+    this.gaitPhaseOffset = Math.random() * Math.PI * 2;
+    this.idleGesture = Math.floor(Math.random() * 3); // 0=look around, 1=check watch/phone, 2=shift weight
+
+    // Dynamic hit-stagger, near-miss car startle & ballistic ragdoll impact state!
+    this.hitStaggerTimer = 0;
+    this.hitDirX = 0;
+    this.hitDirZ = 1;
+    this.startleTimer = 0;
+    this.startleDirX = 0;
+    this.startleDirZ = 0;
+    this.ragVx = 0;
+    this.ragVy = 0;
+    this.ragVz = 0;
+    this.ragPitch = 0;
+    this.ragRoll = 0;
+    this.ragSpinX = 0;
+    this.ragSpinZ = 0;
+    this.ragBounced = false;
+    this.ragTime = 0;
+    this.ragActive = false;
+    this.ragFaceUp = 1;
 
     this.navState = 'sidewalk';
     this.axis = walkPlan?.axis || 'z';
@@ -112,8 +137,7 @@ export class NPC {
 
   _buildMesh() {
     const g = new THREE.Group();
-    // 4 distinct Porteño civilian archetypes: 0=oficinista, 1=vecina, 2=estudiante, 3=noir
-    const arch = this.isHostile ? -1 : Math.floor(Math.random() * 4);
+    const arch = this.arch;
     const isFemale = arch === 1;
 
     const skinIdx = Math.floor(Math.random() * SKIN_MATS.length);
@@ -327,9 +351,19 @@ export class NPC {
     this.fleeTimer = Math.max(this.fleeTimer, duration);
   }
 
-  takeDamage(amount) {
+  takeDamage(amount, hitDirX = 0, hitDirZ = 0, isHeadshot = false) {
     if (!this.alive) return false;
     this.hp -= amount;
+
+    const dLen = Math.hypot(hitDirX, hitDirZ);
+    if (dLen > 0.01) {
+      this.hitDirX = hitDirX / dLen;
+      this.hitDirZ = hitDirZ / dLen;
+    } else {
+      this.hitDirX = -Math.sin(this.yaw);
+      this.hitDirZ = -Math.cos(this.yaw);
+    }
+
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
@@ -337,9 +371,67 @@ export class NPC {
       this.deathFall = 0.01;
       this.beingTreated = false;
       if (this.hostileMarker) this.hostileMarker.visible = false;
+
+      // Launch backward along gunshot vector!
+      const kick = isHeadshot ? 5.6 : Math.min(6.4, 2.6 + amount * 0.055);
+      this._launchRagdoll(this.hitDirX * kick, isHeadshot ? 2.4 : 1.35, this.hitDirZ * kick, false);
       return true;
     }
+
+    // Non-lethal hit -> visceral stagger flinch + recoil shove!
+    this.hitStaggerTimer = 0.42;
+    if (!this.isHostile) {
+      this.fleeFrom(this.x - this.hitDirX * 10, this.z - this.hitDirZ * 10, 7.5);
+    }
     return false;
+  }
+
+  _launchRagdoll(vx, vy, vz, isVehicleHit = false) {
+    this.ragActive = true;
+    this.ragTime = 0;
+    this.ragBounced = false;
+    this.ragVx = vx;
+    this.ragVy = vy;
+    this.ragVz = vz;
+
+    // Face either toward or away from launch direction for natural forward/back tumble
+    const spd = Math.hypot(vx, vz);
+    if (spd > 0.5) {
+      this.yaw = Math.atan2(-vx, -vz);
+    }
+    this.ragFaceUp = isVehicleHit ? (Math.random() > 0.35 ? -1 : 1) : -1;
+    this.ragPitch = 0;
+    this.ragRoll = (Math.random() - 0.5) * 0.35;
+    this.ragSpinX = isVehicleHit
+      ? this.ragFaceUp * (6.2 + Math.min(6.0, spd * 0.38))
+      : this.ragFaceUp * (3.6 + Math.random() * 1.6);
+    this.ragSpinZ = (Math.random() - 0.5) * (isVehicleHit ? 7.5 : 2.6);
+  }
+
+  knockbackFromVehicle(vehicle) {
+    if (!this.alive) return false;
+    const carSpd = Math.hypot(vehicle.vx, vehicle.vz);
+    const dx = this.x - vehicle.x;
+    const dz = this.z - vehicle.z;
+    const dLen = Math.hypot(dx, dz) || 1;
+    const vLen = carSpd || 1;
+    // Blend car velocity + hood-deflection normal so pedestrians fly off hoods realistically!
+    let lx = (vehicle.vx / vLen) * 0.78 + (dx / dLen) * 0.45;
+    let lz = (vehicle.vz / vLen) * 0.78 + (dz / dLen) * 0.45;
+    const lLen = Math.hypot(lx, lz) || 1;
+    lx /= lLen;
+    lz /= lLen;
+
+    const launchHoriz = Math.min(19.0, 5.5 + carSpd * 0.88);
+    const launchUp = Math.min(8.6, 3.2 + carSpd * 0.27);
+
+    this.hp = 0;
+    this.alive = false;
+    this.deathTimer = 32;
+    this.beingTreated = false;
+    if (this.hostileMarker) this.hostileMarker.visible = false;
+    this._launchRagdoll(lx * launchHoriz, launchUp, lz * launchHoriz, true);
+    return true;
   }
 
   revive() {
@@ -349,26 +441,115 @@ export class NPC {
     this.deathFall = 0;
     this.beingTreated = false;
     this.fleeTimer = 0;
+    this.hitStaggerTimer = 0;
+    this.startleTimer = 0;
+    this.ragActive = false;
+    this.ragVx = 0;
+    this.ragVy = 0;
+    this.ragVz = 0;
+    this.ragPitch = 0;
+    this.ragRoll = 0;
     this.navState = 'sidewalk';
     this.bodyPivot.rotation.set(0, 0, 0);
     this.bodyPivot.position.set(0, 0, 0);
+    this.upperBody.rotation.set(0, 0, 0);
+    this.leftArm.rotation.set(0, 0, 0);
+    this.rightArm.rotation.set(0, 0, 0);
     this.y = 0.28;
     this.mesh.position.set(this.x, this.y, this.z);
     if (this.hostileMarker) this.hostileMarker.visible = this.isHostile;
   }
 
+  _updateRagdoll(dt, collisions) {
+    this.ragTime += dt;
+    const floorY = 0.14;
+
+    if (this.ragActive) {
+      this.x += this.ragVx * dt;
+      this.z += this.ragVz * dt;
+      this.ragVy -= 23.5 * dt;
+      this.y += this.ragVy * dt;
+
+      // Bounce off building walls cleanly while airborne/sliding!
+      if (collisions) {
+        const res = collisions.resolveCircle(this.x, this.z, this.radius);
+        this.x = res.x;
+        this.z = res.z;
+        if (res.hit) {
+          const vn = this.ragVx * res.normalX + this.ragVz * res.normalZ;
+          if (vn < 0) {
+            this.ragVx -= 1.45 * vn * res.normalX;
+            this.ragVz -= 1.45 * vn * res.normalZ;
+            this.ragVx *= 0.65;
+            this.ragVz *= 0.65;
+          }
+        }
+      }
+
+      if (this.y > floorY + 0.02) {
+        // Tumbling & flailing mid-air!
+        this.ragPitch += this.ragSpinX * dt;
+        this.ragRoll += this.ragSpinZ * dt;
+        const flail = Math.sin(this.ragTime * 16);
+        this.leftArm.rotation.x = -2.0 + flail * 0.85;
+        this.rightArm.rotation.x = -1.8 - flail * 0.85;
+        this.leftArm.rotation.z = -0.65 - flail * 0.35;
+        this.rightArm.rotation.z = 0.65 + flail * 0.35;
+        this.leftForearm.rotation.x = -0.65;
+        this.rightForearm.rotation.x = -0.65;
+        this.leftLeg.rotation.x = -0.5 + flail * 0.65;
+        this.rightLeg.rotation.x = 0.45 - flail * 0.65;
+        this.leftKnee.rotation.x = 0.85 + flail * 0.3;
+        this.rightKnee.rotation.x = 0.75 - flail * 0.3;
+      } else {
+        this.y = floorY;
+        if (!this.ragBounced && this.ragVy < -3.6) {
+          // Real asphalt impact bounce!
+          this.ragBounced = true;
+          this.ragVy = Math.min(3.8, -this.ragVy * 0.34);
+          this.ragVx *= 0.56;
+          this.ragVz *= 0.56;
+          this.ragSpinX *= 0.45;
+          this.ragSpinZ *= 0.45;
+        } else {
+          this.ragVy = 0;
+          const drag = Math.exp(-8.5 * dt);
+          this.ragVx *= drag;
+          this.ragVz *= drag;
+
+          // Settle flat on back or chest with relaxed splayed limbs!
+          const targetPitch = this.ragFaceUp * (Math.PI * 0.48);
+          this.ragPitch += (targetPitch - this.ragPitch) * Math.min(1, dt * 11);
+          this.ragRoll += (0 - this.ragRoll) * Math.min(1, dt * 9);
+
+          const settle = Math.min(1, dt * 8);
+          this.leftArm.rotation.x += (-0.55 - this.leftArm.rotation.x) * settle;
+          this.rightArm.rotation.x += (-0.25 - this.rightArm.rotation.x) * settle;
+          this.leftArm.rotation.z += (-0.48 - this.leftArm.rotation.z) * settle;
+          this.rightArm.rotation.z += (0.58 - this.rightArm.rotation.z) * settle;
+          this.leftForearm.rotation.x += (-0.35 - this.leftForearm.rotation.x) * settle;
+          this.rightForearm.rotation.x += (-0.45 - this.rightForearm.rotation.x) * settle;
+          this.leftLeg.rotation.x += (0.18 - this.leftLeg.rotation.x) * settle;
+          this.rightLeg.rotation.x += (-0.12 - this.rightLeg.rotation.x) * settle;
+          this.leftKnee.rotation.x += (0.38 - this.leftKnee.rotation.x) * settle;
+          this.rightKnee.rotation.x += (0.22 - this.rightKnee.rotation.x) * settle;
+
+          if (Math.hypot(this.ragVx, this.ragVz) < 0.08 && Math.abs(this.ragPitch - targetPitch) < 0.04) {
+            this.ragActive = false;
+          }
+        }
+      }
+
+      this.bodyPivot.rotation.set(this.ragPitch, 0, this.ragRoll);
+      this.bodyPivot.position.y = 0.06;
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+    }
+  }
+
   update(dt, player, collisions, vehicles, onHostileShoot, onRunOver, signalState = 'ns_green') {
     if (!this.alive) {
-      // Smooth animated collapse onto asphalt!
-      if (this.deathFall < 1) {
-        this.deathFall = Math.min(1, this.deathFall + dt * 3.1);
-        const ease = 1 - (1 - this.deathFall) * (1 - this.deathFall);
-        this.bodyPivot.rotation.x = ease * (Math.PI * 0.49);
-        this.bodyPivot.position.y = ease * 0.14;
-        this.leftArm.rotation.x = -ease * 0.6;
-        this.rightArm.rotation.x = -ease * 0.4;
-        this.leftKnee.rotation.x = ease * 0.35;
-      }
+      this._updateRagdoll(dt, collisions);
       if (!this.beingTreated) {
         this.deathTimer -= dt;
       }
@@ -379,20 +560,92 @@ export class NPC {
     if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 7);
     if (this.hostileMarker) this.hostileMarker.rotation.y += dt * 3;
 
+    // Vehicle collision + Near-Miss Startle Jump-Back!
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
       if (v.exploded) continue;
       const spd = Math.hypot(v.vx, v.vz);
-      if (spd < 5.5) continue;
+      if (spd < 4.2) continue;
       const dx = this.x - v.x;
       const dz = this.z - v.z;
-      const hitR = v.halfW + 0.72;
-      if (dx * dx + dz * dz < hitR * hitR) {
-        this.takeDamage(200);
+      const distSq = dx * dx + dz * dz;
+      const hitR = v.halfW + 0.78;
+      if (distSq < hitR * hitR) {
+        this.knockbackFromVehicle(v);
         if (onRunOver) onRunOver(this, v);
         return;
       }
+      // Near-miss dodge reaction for civilians when a fast car barrels toward them!
+      if (!this.isHostile && this.startleTimer <= 0 && spd > 7.5 && distSq < 72) {
+        const dist = Math.sqrt(distSq) || 1;
+        const approachDot = (v.vx * dx + v.vz * dz) / (spd * dist);
+        if (approachDot > 0.74) {
+          // Jump laterally out of the car's lane with raised hands!
+          const sideSign = (dx * -v.vz + dz * v.vx) >= 0 ? 1 : -1;
+          this.startleDirX = (-v.vz / spd) * sideSign;
+          this.startleDirZ = (v.vx / spd) * sideSign;
+          this.startleTimer = 0.58;
+        }
+      }
     }
+
+    // Active gunshot hit-stagger animation (visceral flinch + shove back!)
+    if (this.hitStaggerTimer > 0) {
+      this.hitStaggerTimer = Math.max(0, this.hitStaggerTimer - dt);
+      const t = this.hitStaggerTimer / 0.42;
+      const pulse = Math.sin(t * Math.PI);
+      this.x += this.hitDirX * (2.6 * t) * dt;
+      this.z += this.hitDirZ * (2.6 * t) * dt;
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+
+      this.upperBody.rotation.x = -0.46 * pulse;
+      this.upperBody.rotation.y = (this.hitDirX >= 0 ? 0.35 : -0.35) * pulse;
+      this.headGroup.rotation.x = -0.55 * pulse;
+      this.leftArm.rotation.x = -1.25 * pulse;
+      this.rightArm.rotation.x = -1.1 * pulse;
+      this.leftArm.rotation.z = -0.55 * pulse;
+      this.rightArm.rotation.z = 0.55 * pulse;
+      this.leftKnee.rotation.x = 0.35 * pulse;
+      this.rightKnee.rotation.x = 0.25 * pulse;
+
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+      return;
+    }
+
+    // Near-miss startled jump-back animation!
+    if (this.startleTimer > 0) {
+      this.startleTimer = Math.max(0, this.startleTimer - dt);
+      const t = this.startleTimer / 0.58;
+      const hop = Math.sin(t * Math.PI);
+      this.x += this.startleDirX * 4.4 * dt;
+      this.z += this.startleDirZ * 4.4 * dt;
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+
+      this.bodyPivot.position.y = hop * 0.22;
+      this.upperBody.rotation.x = -0.22 * hop;
+      this.leftArm.rotation.x = -2.15 * hop;
+      this.rightArm.rotation.x = -2.05 * hop;
+      this.leftArm.rotation.z = -0.42 * hop;
+      this.rightArm.rotation.z = 0.42 * hop;
+      this.leftForearm.rotation.x = -0.85 * hop;
+      this.rightForearm.rotation.x = -0.85 * hop;
+      this.leftLeg.rotation.x = -0.35 * hop;
+      this.rightLeg.rotation.x = 0.25 * hop;
+      this.leftKnee.rotation.x = 0.6 * hop;
+      this.rightKnee.rotation.x = 0.45 * hop;
+
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+      return;
+    }
+
+    this.bodyPivot.position.y *= 0.82;
+    this.bodyPivot.rotation.x *= 0.82;
 
     if (this.isHostile) {
       this._updateHostile(dt, player, collisions, onHostileShoot);
@@ -437,7 +690,7 @@ export class NPC {
 
     let mx = 0;
     let mz = 0;
-    let speed = 2.05;
+    let speed = this.walkSpeed;
     let isWalking = true;
 
     const roadArr = this.axis === 'z' ? ROAD_X : ROAD_Z;
@@ -568,21 +821,39 @@ export class NPC {
       }
 
       this.yaw = Math.atan2(mx, mz);
-      this._animateStride(dt, this.navState === 'jaywalk' ? 10.2 : 6.4, this.navState === 'jaywalk' ? 0.54 : 0.42, false);
+      const strideFreq = this.navState === 'jaywalk' ? 10.4 : 4.2 + this.walkSpeed * 1.15;
+      const strideAmp = this.navState === 'jaywalk' ? 0.56 : 0.34 + this.walkSpeed * 0.05;
+      this._animateStride(dt, strideFreq, strideAmp, false);
     } else {
-      // Waiting at crosswalk: natural breathing + looking left & right for traffic!
+      // Expressive Waiting-at-Crosswalk Idle Gestures (checking watch/phone, shifting weight, glancing at traffic!)
+      const r = Math.min(1, dt * 8);
       this.leftLeg.rotation.x *= 0.84;
       this.rightLeg.rotation.x *= 0.84;
       this.leftKnee.rotation.x *= 0.84;
       this.rightKnee.rotation.x *= 0.84;
-      this.leftArm.rotation.x *= 0.84;
-      this.rightArm.rotation.x *= 0.84;
-      this.leftForearm.rotation.x += (-0.16 - this.leftForearm.rotation.x) * Math.min(1, dt * 8);
-      this.rightForearm.rotation.x += (-0.16 - this.rightForearm.rotation.x) * Math.min(1, dt * 8);
+      this.bodyPivot.rotation.z += (Math.sin(this.idlePhase * 1.1 + this.gaitPhaseOffset) * 0.025 - this.bodyPivot.rotation.z) * r;
       this.upperBody.rotation.x *= 0.85;
-      this.upperBody.rotation.y *= 0.85;
-      this.upperBody.position.y = 0.84 + Math.sin(this.idlePhase * 2.3) * 0.014;
-      this.headGroup.rotation.y = Math.sin(this.waitTimer * 1.9) * 0.58;
+      this.upperBody.rotation.y += (Math.sin(this.idlePhase * 0.8) * 0.08 - this.upperBody.rotation.y) * r;
+      this.upperBody.position.y = 0.84 + Math.sin(this.idlePhase * 2.3) * 0.015;
+
+      if (this.idleGesture === 1) {
+        // Looking down at wristwatch / cell phone while waiting for green light!
+        this.leftArm.rotation.x += (-0.75 - this.leftArm.rotation.x) * r;
+        this.leftForearm.rotation.x += (-1.05 - this.leftForearm.rotation.x) * r;
+        this.rightArm.rotation.x *= 0.85;
+        this.rightForearm.rotation.x += (-0.22 - this.rightForearm.rotation.x) * r;
+        this.headGroup.rotation.x += (0.28 - this.headGroup.rotation.x) * r;
+        this.headGroup.rotation.y += (0.22 - this.headGroup.rotation.y) * r;
+      } else {
+        this.leftArm.rotation.x *= 0.84;
+        this.rightArm.rotation.x *= 0.84;
+        this.leftArm.rotation.z *= 0.82;
+        this.rightArm.rotation.z *= 0.82;
+        this.leftForearm.rotation.x += (-0.18 - this.leftForearm.rotation.x) * r;
+        this.rightForearm.rotation.x += (-0.18 - this.rightForearm.rotation.x) * r;
+        this.headGroup.rotation.x *= 0.85;
+        this.headGroup.rotation.y = Math.sin(this.waitTimer * 1.9) * 0.58;
+      }
     }
 
     const onStreet = this.navState === 'crosswalk' || this.navState === 'jaywalk';
@@ -594,29 +865,41 @@ export class NPC {
     this.walkCycle += dt * freq;
     const s = Math.sin(this.walkCycle);
     const c = Math.cos(this.walkCycle);
+    const isFemale = this.arch === 1;
 
+    // Articulated hip & knee bend with natural swing-through lift!
     this.leftLeg.rotation.x = s * amp;
     this.rightLeg.rotation.x = -s * amp;
-    this.leftKnee.rotation.x = Math.max(0.05, (-s * amp + Math.max(0, c) * 0.24) * 1.15);
-    this.rightKnee.rotation.x = Math.max(0.05, (s * amp + Math.max(0, -c) * 0.24) * 1.15);
+    this.leftKnee.rotation.x = Math.max(0.06, (-s * amp + Math.max(0, c) * 0.34) * 1.2);
+    this.rightKnee.rotation.x = Math.max(0.06, (s * amp + Math.max(0, -c) * 0.34) * 1.2);
 
-    this.upperBody.rotation.y = -s * amp * 0.24;
-    this.upperBody.rotation.x = isPanic ? 0.22 : 0.05;
-    this.upperBody.position.y = 0.84 + Math.abs(c) * (isPanic ? 0.05 : 0.025);
+    // Expressive pelvis hip-roll & shoulder counter-twist!
+    this.bodyPivot.rotation.z = s * (isPanic ? 0.08 : isFemale ? 0.055 : 0.028);
+    this.upperBody.rotation.y = -s * amp * (isPanic ? 0.34 : 0.26);
+    this.upperBody.rotation.x = isPanic ? 0.3 : 0.055;
+    this.upperBody.position.y = 0.84 + Math.abs(c) * (isPanic ? 0.055 : 0.028);
 
     if (isPanic) {
-      // Classic panic sprint: arms raised & flailing, head glancing over shoulder!
-      this.leftArm.rotation.x = -2.1 + s * 0.45;
-      this.rightArm.rotation.x = -2.1 - s * 0.45;
-      this.leftForearm.rotation.x = -0.65;
-      this.rightForearm.rotation.x = -0.65;
-      this.headGroup.rotation.y = Math.sin(this.idlePhase * 4.5) * 0.42;
+      // Authentic terrified flee: hunched forward, frantic arm pump / shielding head, glancing back!
+      this.leftArm.rotation.x = -1.85 + s * 0.65;
+      this.rightArm.rotation.x = -1.75 - s * 0.65;
+      this.leftArm.rotation.z = -0.32;
+      this.rightArm.rotation.z = 0.32;
+      this.leftForearm.rotation.x = -0.95;
+      this.rightForearm.rotation.x = -0.95;
+      this.headGroup.rotation.x = -0.12;
+      this.headGroup.rotation.y = Math.sin(this.idlePhase * 4.8) * 0.55;
     } else {
-      this.leftArm.rotation.x = -s * amp * 0.78;
-      this.rightArm.rotation.x = s * amp * 0.78;
-      this.leftForearm.rotation.x = -0.22 - Math.max(0, s * 0.36);
-      this.rightForearm.rotation.x = -0.22 - Math.max(0, -s * 0.36);
-      this.headGroup.rotation.y *= 0.88;
+      // Archetype-specific Porteño arm gestures!
+      const lArmAmp = this.arch === 0 ? 0.32 : isFemale ? 0.36 : 0.82; // Briefcase / purse arm steadier!
+      this.leftArm.rotation.x = -s * amp * lArmAmp;
+      this.rightArm.rotation.x = s * amp * 0.82;
+      this.leftArm.rotation.z *= 0.84;
+      this.rightArm.rotation.z *= 0.84;
+      this.leftForearm.rotation.x = isFemale ? -0.68 : -0.22 - Math.max(0, s * 0.42);
+      this.rightForearm.rotation.x = -0.22 - Math.max(0, -s * 0.42);
+      this.headGroup.rotation.x *= 0.88;
+      this.headGroup.rotation.y = Math.sin(this.idlePhase * 0.75 + this.gaitPhaseOffset) * 0.14;
     }
   }
 

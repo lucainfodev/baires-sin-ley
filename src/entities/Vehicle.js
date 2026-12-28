@@ -1576,18 +1576,35 @@ export class Vehicle {
     this.smokeParticles.push({ mesh: m, life: 0.7, maxLife: 0.7 });
   }
 
+  applyCrashJolt(normalX, normalZ, impactSpeed) {
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    const rgtX = Math.cos(this.yaw);
+    const rgtZ = -Math.sin(this.yaw);
+    const dotFwd = normalX * fwdX + normalZ * fwdZ;
+    const dotRight = normalX * rgtX + normalZ * rgtZ;
+    const mag = Math.min(1.0, impactSpeed / 22);
+    // Frontal impact slams nose down; rear hit kicks nose up; T-bone side hit violently rocks suspension!
+    this.pitchAngle += Math.max(-0.22, Math.min(0.22, -dotFwd * mag * 0.19));
+    this.rollAngle += Math.max(-0.26, Math.min(0.26, dotRight * mag * 0.24));
+    this.bounceVel = Math.max(this.bounceVel, Math.min(2.8, 0.65 + impactSpeed * 0.11));
+  }
+
   _spawnSparks(count = 6, wx = this.x, wz = this.z) {
-    if (this.sparkParticles.length > 24) return;
+    if (this.sparkParticles.length > 34) return;
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(SPARK_GEO, SPARK_MAT);
-      m.position.set(wx + (Math.random() - 0.5) * 0.5, 0.55 + Math.random() * 0.35, wz + (Math.random() - 0.5) * 0.5);
+      const isDebris = i % 3 === 0;
+      const m = new THREE.Mesh(SPARK_GEO, isDebris ? DARK_TRIM_MAT : SPARK_MAT);
+      if (isDebris) m.scale.set(1.9, 0.7, 2.2);
+      m.position.set(wx + (Math.random() - 0.5) * 0.65, 0.52 + Math.random() * 0.45, wz + (Math.random() - 0.5) * 0.65);
       this.scene.add(m);
       this.sparkParticles.push({
         mesh: m,
-        vx: (Math.random() - 0.5) * 8,
-        vy: 2.2 + Math.random() * 4.5,
-        vz: (Math.random() - 0.5) * 8,
-        life: 0.32 + Math.random() * 0.22
+        vx: (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5),
+        vy: (isDebris ? 2.8 : 2.2) + Math.random() * 5.2,
+        vz: (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5),
+        spin: isDebris ? (Math.random() - 0.5) * 16 : 0,
+        life: isDebris ? 0.55 + Math.random() * 0.35 : 0.32 + Math.random() * 0.22
       });
     }
   }
@@ -1994,14 +2011,16 @@ export class Vehicle {
         this.vz *= 0.72;
         this.lastImpactTime = performance.now();
 
-        if (impactSpeed > 6.5) {
-          // Determine whether hit was front, rear, or side for realistic deformation!
+        if (impactSpeed > 4.2) {
+          // Determine whether hit was front, rear, or side for realistic chassis jolt & deformation!
           const dotFwd = res.normalX * newFwdX + res.normalZ * newFwdZ;
           const hitZone = dotFwd < -0.45 ? 'front' : dotFwd > 0.45 ? 'rear' : 'side';
-          const dmg = (impactSpeed - 5.5) * 2.15;
-          this.bounceVel = Math.min(2.2, impactSpeed * 0.11);
-          this._spawnSparks(Math.min(8, Math.floor(impactSpeed * 0.45)), this.x - res.normalX * this.halfW, this.z - res.normalZ * this.halfW);
-          this.takeDamage(dmg, onCrash ? () => onCrash(this, 'explode') : null, hitZone);
+          this.applyCrashJolt(res.normalX, res.normalZ, impactSpeed);
+          this._spawnSparks(Math.min(12, Math.max(4, Math.floor(impactSpeed * 0.55))), this.x - res.normalX * this.halfW, this.z - res.normalZ * this.halfW);
+          if (impactSpeed > 5.8) {
+            const dmg = (impactSpeed - 5.2) * 2.15;
+            this.takeDamage(dmg, onCrash ? () => onCrash(this, 'explode') : null, hitZone);
+          }
           if (onCrash) onCrash(this, 'impact', impactSpeed);
         }
       }
@@ -2110,10 +2129,14 @@ export class Vehicle {
         this.scene.remove(s.mesh);
         this.sparkParticles.splice(i, 1);
       } else {
-        s.vy -= 14 * dt;
+        s.vy -= 15.5 * dt;
         s.mesh.position.x += s.vx * dt;
         s.mesh.position.y = Math.max(0.08, s.mesh.position.y + s.vy * dt);
         s.mesh.position.z += s.vz * dt;
+        if (s.spin) {
+          s.mesh.rotation.x += s.spin * dt;
+          s.mesh.rotation.z += s.spin * 0.7 * dt;
+        }
       }
     }
 
@@ -2234,7 +2257,7 @@ export class Vehicle {
     b.speed = b.vx * bFx + b.vz * bFz;
 
     const impactSpeed = -velAlongNormal;
-    if (impactSpeed > 6.5) {
+    if (impactSpeed > 4.2) {
       const now = performance.now();
       a.lastImpactTime = now;
       b.lastImpactTime = now;
@@ -2244,13 +2267,15 @@ export class Vehicle {
       const zoneA = dotA > 0.45 ? 'front' : dotA < -0.45 ? 'rear' : 'side';
       const zoneB = dotB > 0.45 ? 'front' : dotB < -0.45 ? 'rear' : 'side';
 
-      const dmg = (impactSpeed - 5.5) * 1.85;
-      a.bounceVel = Math.min(2.0, impactSpeed * 0.1);
-      b.bounceVel = Math.min(2.0, impactSpeed * 0.1);
-      a._spawnSparks(Math.min(7, Math.floor(impactSpeed * 0.4)), contactX, contactZ);
+      a.applyCrashJolt(-bestNx, -bestNz, impactSpeed);
+      b.applyCrashJolt(bestNx, bestNz, impactSpeed);
+      a._spawnSparks(Math.min(10, Math.max(4, Math.floor(impactSpeed * 0.5))), contactX, contactZ);
 
-      a.takeDamage(dmg * ratioA, onCrash ? () => onCrash(a, 'explode') : null, zoneA);
-      b.takeDamage(dmg * ratioB, onCrash ? () => onCrash(b, 'explode') : null, zoneB);
+      if (impactSpeed > 5.8) {
+        const dmg = (impactSpeed - 5.2) * 1.85;
+        a.takeDamage(dmg * ratioA, onCrash ? () => onCrash(a, 'explode') : null, zoneA);
+        b.takeDamage(dmg * ratioB, onCrash ? () => onCrash(b, 'explode') : null, zoneB);
+      }
       if (onCrash) onCrash(a, 'impact', impactSpeed);
       if (onCrash) onCrash(b, 'impact', impactSpeed);
     }

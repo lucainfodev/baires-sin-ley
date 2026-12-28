@@ -150,16 +150,23 @@ class EmergencyResponder {
     this.x = res.x;
     this.z = res.z;
 
-    this.bodyPivot.position.y *= 0.8;
-    this.bodyPivot.rotation.x *= 0.8;
-    this.walkCycle += dt * 10.5;
-    const sw = Math.sin(this.walkCycle) * 0.52;
-    this.leftLeg.rotation.x = sw;
-    this.rightLeg.rotation.x = -sw;
-    this.leftKnee.rotation.x = Math.max(0.08, -sw * 1.12);
-    this.rightKnee.rotation.x = Math.max(0.08, sw * 1.12);
-    this.leftArm.rotation.x = -sw * 0.7;
-    this.rightArm.rotation.x = sw * 0.7;
+    this.bodyPivot.position.y *= 0.82;
+    this.bodyPivot.rotation.x *= 0.82;
+    this.walkCycle += dt * 11.2;
+    const s = Math.sin(this.walkCycle);
+    const c = Math.cos(this.walkCycle);
+    this.leftLeg.rotation.x = s * 0.58;
+    this.rightLeg.rotation.x = -s * 0.58;
+    this.leftKnee.rotation.x = Math.max(0.08, (-s * 0.58 + Math.max(0, c) * 0.28) * 1.18);
+    this.rightKnee.rotation.x = Math.max(0.08, (s * 0.58 + Math.max(0, -c) * 0.28) * 1.18);
+    this.bodyPivot.rotation.z = s * 0.045;
+    this.upperBody.position.y = 0.84 + Math.abs(c) * 0.04;
+    this.upperBody.rotation.x = 0.16;
+    this.upperBody.rotation.y = -s * 0.22;
+    this.leftArm.rotation.x = -s * 0.78;
+    this.leftForearm.rotation.x = -0.45 - Math.max(0, s * 0.35);
+    this.rightArm.rotation.x = this.role === 'paramedic' ? s * 0.28 : s * 0.78;
+    this.rightForearm.rotation.x = this.role === 'paramedic' ? -0.25 : -0.45 - Math.max(0, -s * 0.35);
 
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
@@ -168,23 +175,39 @@ class EmergencyResponder {
 
   animateWork(dt, tx, tz) {
     this.yaw = Math.atan2(tx - this.x, tz - this.z);
-    this.workPhase += dt * 7.5;
+    this.workPhase += dt * 8.2;
+    this.bodyPivot.rotation.z *= 0.82;
     if (this.role === 'paramedic') {
-      // Kneeling CPR chest compression animation!
-      this.bodyPivot.position.y += (-0.42 - this.bodyPivot.position.y) * Math.min(1, dt * 8);
-      this.bodyPivot.rotation.x = 0.45 + Math.sin(this.workPhase) * 0.14;
-      this.leftLeg.rotation.x = -0.8;
-      this.rightLeg.rotation.x = 0.6;
-      this.leftArm.rotation.x = -1.25 + Math.sin(this.workPhase) * 0.22;
-      this.rightArm.rotation.x = -1.25 + Math.sin(this.workPhase) * 0.22;
+      // Authentic Kneeling CPR Chest Compressions (bent knees + locked arms pumping victim chest!)
+      const pump = Math.sin(this.workPhase);
+      this.bodyPivot.position.y += (-0.36 - this.bodyPivot.position.y) * Math.min(1, dt * 8);
+      this.upperBody.position.y = 0.84;
+      this.upperBody.rotation.x = 0.52 + pump * 0.16;
+      this.upperBody.rotation.y *= 0.85;
+      this.leftLeg.rotation.x = -0.9;
+      this.leftKnee.rotation.x = 1.48;
+      this.rightLeg.rotation.x = 0.52;
+      this.rightKnee.rotation.x = 1.25;
+      this.leftArm.rotation.x = -1.35 + pump * 0.18;
+      this.rightArm.rotation.x = -1.35 + pump * 0.18;
+      this.leftForearm.rotation.x = -0.08;
+      this.rightForearm.rotation.x = -0.08;
     } else {
-      // Standing braced firefighting hose aim stance!
+      // Dynamic Braced Firefighter Hose Aim with Water-Pressure Recoil Sway!
+      const sweep = Math.sin(this.workPhase * 0.38) * 0.24;
+      const vib = Math.sin(this.workPhase * 2.4) * 0.04;
       this.bodyPivot.position.y *= 0.85;
-      this.bodyPivot.rotation.x = -0.06;
-      this.leftLeg.rotation.x = -0.22;
-      this.rightLeg.rotation.x = 0.22;
-      this.leftArm.rotation.x = -1.22;
-      this.rightArm.rotation.x = -1.28;
+      this.upperBody.position.y = 0.84;
+      this.upperBody.rotation.x = -0.1 + vib;
+      this.upperBody.rotation.y = sweep;
+      this.leftLeg.rotation.x = -0.26;
+      this.leftKnee.rotation.x = 0.32;
+      this.rightLeg.rotation.x = 0.28;
+      this.rightKnee.rotation.x = 0.18;
+      this.leftArm.rotation.x = -1.24 + vib;
+      this.rightArm.rotation.x = -1.3 - vib;
+      this.leftForearm.rotation.x = -0.35;
+      this.rightForearm.rotation.x = -0.25;
     }
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;

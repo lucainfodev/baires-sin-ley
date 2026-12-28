@@ -593,14 +593,14 @@ class Game {
           this.audio,
           player.isAiming,
           player.isCrouching,
-          (hitType, target, _pt, dmg) => {
+          (hitType, target, _pt, dmg, isHeadshot, hitDirX, hitDirZ) => {
             this.npcManager.alertPanic(player.x, player.z, 42);
             if (hitType === 'police_officer' && target) {
-              const killed = target.takeDamage(dmg);
+              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
               if (killed) this.police.addCrime(1);
               return { killed };
             } else if (hitType === 'npc' && target) {
-              const killed = target.takeDamage(dmg);
+              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
               if (!target.isHostile && killed) this.police.addCrime(1);
               return { killed };
             } else if (hitType === 'vehicle' && target) {
@@ -665,7 +665,10 @@ class Game {
       (v, evt, spd) => this._handleVehicleCrash(v, evt, spd),
       (officer, targetPlayer) => {
         const hit = this.weapons.fireHostile(officer, targetPlayer, this.audio);
-        if (hit) this.police.notifyPoliceDamagedPlayer();
+        if (hit) {
+          this.police.notifyPoliceDamagedPlayer();
+          if (!targetPlayer.inVehicle) this.engine.addScreenShake(0.18, 0.1);
+        }
       }
     );
     this.emergency.update(
@@ -719,12 +722,20 @@ class Game {
       player,
       this.collisions,
       this.vehicles,
-      (hostile, targetPlayer) => this.weapons.fireHostile(hostile, targetPlayer, this.audio),
+      (hostile, targetPlayer) => {
+        const hit = this.weapons.fireHostile(hostile, targetPlayer, this.audio);
+        if (hit && !targetPlayer.inVehicle) this.engine.addScreenShake(0.2, 0.1);
+      },
       (victim, vehicle) => {
-        if (vehicle === player.inVehicle && !victim.isHostile) {
-          this.police.addCrime(1);
-          this.npcManager.alertPanic(victim.x, victim.z, 35);
+        // Tactile hood-thump suspension jolt & camera punch when hitting a pedestrian!
+        vehicle.applyCrashJolt(-Math.sin(vehicle.yaw), -Math.cos(vehicle.yaw), 7.2);
+        if (vehicle === player.inVehicle) {
+          this.engine.addScreenShake(0.24, 0.14);
           this.audio.playImpact(10);
+          if (!victim.isHostile) {
+            this.police.addCrime(1);
+            this.npcManager.alertPanic(victim.x, victim.z, 35);
+          }
         }
       },
       signalState
