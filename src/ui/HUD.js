@@ -283,6 +283,7 @@ export class HUD {
       activities,
       interiors,
       subway,
+      streetLife,
       streamingStats,
       vehicles,
       npcManager,
@@ -334,9 +335,11 @@ export class HUD {
 
     this.elDamage.style.opacity = String(player.damageFlash * 0.85);
     this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
-    const ammoText = weapon.reloading
-      ? 'RECARGANDO...'
-      : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [1-5]`;
+    const ammoText = weapon.current.isMelee
+      ? 'GOLPE [CLICK / V]  [0-5]'
+      : weapon.reloading
+        ? 'RECARGANDO...'
+        : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [0-5]`;
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
 
     const isUnderground = !!(subway && subway.isUnderground);
@@ -493,6 +496,10 @@ export class HUD {
         this.elInteract.classList.add('visible');
       } else if (doorPrompt) {
         this._setTextIfChanged('interact', this.elInteract, doorPrompt);
+        this.elInteract.classList.add('visible');
+      } else if (streetLife && streetLife.getNearbyChoripanStand(player)) {
+        const st = streetLife.getNearbyChoripanStand(player);
+        this._setTextIfChanged('interact', this.elInteract, `[E] ${st.label.toUpperCase()} — CHORIPÁN ($250 · +40 SALUD)`);
         this.elInteract.classList.add('visible');
       } else if (nearbyVehicle) {
         this._setTextIfChanged('interact', this.elInteract, `[F / E] SUBIR A ${nearbyVehicle.spec.name}`);

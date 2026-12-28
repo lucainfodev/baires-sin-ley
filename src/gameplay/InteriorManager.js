@@ -24,7 +24,8 @@ export const VENUES = [
     actions: [
       { key: 'Digit1', label: '[1] Empanadas + Gaseosa ($250 · +50 Salud)', cost: 250, type: 'heal', value: 50 },
       { key: 'Digit2', label: '[2] Café + Medialunas ($120 · +25 Salud)', cost: 120, type: 'heal', value: 25 },
-      { key: 'Digit3', label: '[3] Chaleco de Contrabando ($1.200 · Chaleco 100%)', cost: 1200, type: 'armor', value: 100 }
+      { key: 'Digit3', label: '[3] Chaleco de Contrabando ($1.200 · Chaleco 100%)', cost: 1200, type: 'armor', value: 100 },
+      { key: 'KeyG', label: '[G] ASALTAR CAJA (Robo a Mano Armada · +$$ / 2★ FPF)', cost: 0, type: 'rob_shop' }
     ]
   },
   {
@@ -44,7 +45,8 @@ export const VENUES = [
     actions: [
       { key: 'Digit1', label: '[1] Escopeta Recortada 12/70 ($4.500 · Tecla 3)', cost: 4500, type: 'unlock_shotgun' },
       { key: 'Digit2', label: '[2] Chaleco Táctico Pesado ($1.500 · Chaleco 100%)', cost: 1500, type: 'armor', value: 100 },
-      { key: 'Digit3', label: '[3] Soborno Policial ($2.000 · Borrar Estrellas)', cost: 2000, type: 'clear_wanted' }
+      { key: 'Digit3', label: '[3] Soborno Policial ($2.000 · Borrar Estrellas)', cost: 2000, type: 'clear_wanted' },
+      { key: 'KeyG', label: '[G] ASALTAR CAJA (Robo a Mano Armada · +$$ / 2★ FPF)', cost: 0, type: 'rob_shop' }
     ]
   },
   {
@@ -63,7 +65,8 @@ export const VENUES = [
     floorStyle: 'warm_tile',
     actions: [
       { key: 'Digit1', label: '[1] Grande de Muzzarella + Fainá ($400 · Salud 100%)', cost: 400, type: 'heal', value: 100 },
-      { key: 'Digit2', label: '[2] Fernet con Coca ($300 · +45 Salud)', cost: 300, type: 'heal', value: 45 }
+      { key: 'Digit2', label: '[2] Fernet con Coca ($300 · +45 Salud)', cost: 300, type: 'heal', value: 45 },
+      { key: 'KeyG', label: '[G] ASALTAR CAJA (Robo a Mano Armada · +$$ / 2★ FPF)', cost: 0, type: 'rob_shop' }
     ]
   },
   {
@@ -920,7 +923,14 @@ export class InteriorManager {
       this.animFireLight.intensity = 2.8 + Math.sin(this.animTime * 11) * 0.45 + Math.cos(this.animTime * 17) * 0.25;
     }
     if (this.animClerk) {
-      this.animClerk.position.y = 0.28 + Math.sin(this.animTime * 2.2) * 0.02;
+      if (this.robPanicTimer > 0) {
+        this.robPanicTimer = Math.max(0, this.robPanicTimer - dt);
+        this.animClerk.position.y = 0.24 + Math.sin(this.animTime * 22) * 0.03;
+        this.animClerk.rotation.z = Math.sin(this.animTime * 18) * 0.08;
+      } else {
+        this.animClerk.position.y = 0.28 + Math.sin(this.animTime * 2.2) * 0.02;
+        this.animClerk.rotation.z = 0;
+      }
     }
 
     // Room bounds clamping
@@ -991,6 +1001,24 @@ export class InteriorManager {
       const lookName = hooks.onCycleOutfit ? hooks.onCycleOutfit() : 'Nuevo look';
       this.audio.playPickup();
       this.hud.showSubtitle('GUARDARROPA:', `Te cambiaste a: ${lookName}.`);
+    } else if (act.type === 'rob_shop') {
+      const now = performance.now();
+      if (this.activeVenue.robCooldownUntil && now < this.activeVenue.robCooldownUntil) {
+        const secs = Math.ceil((this.activeVenue.robCooldownUntil - now) / 1000);
+        this.audio.playBeep(240, 0.14);
+        this.hud.showSubtitle(this.activeVenue.name + ':', `La caja está vacía. Esperá ${secs}s antes de volver a robar.`);
+        return;
+      }
+      const loot = 3800 + Math.floor(Math.random() * 2400);
+      player.money += loot;
+      this.activeVenue.robCooldownUntil = now + 90000;
+      this.robPanicTimer = 8.0;
+      this.police.addCrime(2);
+      this.audio.playMissionComplete();
+      this.hud.showSubtitle(
+        'CAJERO ASUSTADO:',
+        `"¡No tires, flaco! Llevate toda la caja..." (+$${loot.toLocaleString('es-AR')} ARS · ¡2★ FPF afuera!)`
+      );
     } else if (act.type === 'collect_rent') {
       if (this.pendingRent <= 0) {
         this.audio.playBeep(300, 0.12);

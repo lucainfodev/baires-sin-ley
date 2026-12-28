@@ -59,6 +59,10 @@ export class Player {
     this.prevYaw = 0;
     this.turnBank = 0;
     this.currentWeaponId = 'pistol';
+    this.meleeTimer = 0;
+    this.meleeDur = 0.34;
+    this.meleeCombo = 0;
+    this.meleeComboReset = 0;
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
@@ -409,12 +413,25 @@ export class Player {
 
   setWeaponVisual(weaponId) {
     this.currentWeaponId = weaponId;
-    const hideAll = !!(this.inVehicle && this.inVehicle.isMoto);
+    const hideAll = !!(this.inVehicle && this.inVehicle.isMoto) || weaponId === 'fists';
     this.pistolMesh.visible = !hideAll && weaponId === 'pistol';
     this.smgMesh.visible = !hideAll && weaponId === 'smg';
     if (this.shotgunMesh) this.shotgunMesh.visible = !hideAll && weaponId === 'shotgun';
     if (this.falMesh) this.falMesh.visible = !hideAll && weaponId === 'fal';
     if (this.molotovMesh) this.molotovMesh.visible = !hideAll && weaponId === 'molotov';
+  }
+
+  triggerMelee() {
+    const step = this.meleeComboReset > 0 ? (this.meleeCombo + 1) % 3 : 0;
+    this.meleeCombo = step;
+    this.meleeDur = step === 2 ? 0.44 : 0.3;
+    this.meleeTimer = this.meleeDur;
+    this.meleeComboReset = 0.95;
+    // Slight athletic step-in forward momentum on each punch!
+    const lunge = step === 2 ? 4.4 : 2.6;
+    this.vx += Math.sin(this.yaw) * lunge;
+    this.vz += Math.cos(this.yaw) * lunge;
+    return { step, isFinisher: step === 2 };
   }
 
   _detachFromVehicleMesh() {
@@ -913,6 +930,39 @@ export class Player {
         this.upperBody.rotation.y += fl * this.hitFlinchSide * 0.24;
         this.headGroup.rotation.x -= fl * 0.34;
       }
+
+      // Expressive 3-Hit Street-Brawl Punch Combo Overlay (Right Cross -> Left Hook -> Heavy Haymaker!)
+      if (this.meleeTimer > 0) {
+        const p = 1 - this.meleeTimer / Math.max(0.05, this.meleeDur);
+        const strike = Math.sin(p * Math.PI);
+        if (this.meleeCombo === 0) {
+          // Right Cross
+          this.upperBody.rotation.y = 0.62 * strike;
+          this.upperBody.rotation.x = 0.22 * strike;
+          this.rightArm.rotation.x = -1.62 * strike;
+          this.rightForearm.rotation.x = -0.18 * strike;
+          this.leftArm.rotation.x = -0.85 * strike;
+          this.leftForearm.rotation.x = -1.25 * strike;
+        } else if (this.meleeCombo === 1) {
+          // Left Hook
+          this.upperBody.rotation.y = -0.68 * strike;
+          this.upperBody.rotation.x = 0.24 * strike;
+          this.leftArm.rotation.x = -1.56 * strike;
+          this.leftArm.rotation.z = -0.45 * strike;
+          this.leftForearm.rotation.x = -0.78 * strike;
+          this.rightArm.rotation.x = -0.8 * strike;
+          this.rightForearm.rotation.x = -1.2 * strike;
+        } else {
+          // Heavy Haymaker Knockout!
+          this.upperBody.rotation.y = 0.92 * strike;
+          this.upperBody.rotation.x = 0.34 * strike;
+          this.rightArm.rotation.x = -1.78 * strike;
+          this.rightArm.rotation.z = 0.42 * strike;
+          this.rightForearm.rotation.x = -0.35 * strike;
+          this.leftArm.rotation.x = -0.7 * strike;
+          this.leftForearm.rotation.x = -1.1 * strike;
+        }
+      }
     }
 
     this.mesh.position.set(this.x, this.y, this.z);
@@ -1122,6 +1172,8 @@ export class Player {
     if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
     if (this.landingSquash > 0) this.landingSquash = Math.max(0, this.landingSquash - dt * 6.5);
     if (this.hitFlinchTimer > 0) this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
+    if (this.meleeTimer > 0) this.meleeTimer = Math.max(0, this.meleeTimer - dt);
+    if (this.meleeComboReset > 0) this.meleeComboReset = Math.max(0, this.meleeComboReset - dt);
 
     if (!this.alive) return;
 
@@ -1616,6 +1668,39 @@ export class Player {
         this.upperBody.rotation.x -= fl * 0.26;
         this.upperBody.rotation.y += fl * this.hitFlinchSide * 0.24;
         this.headGroup.rotation.x -= fl * 0.34;
+      }
+
+      // Expressive 3-Hit Street-Brawl Punch Combo Overlay (Right Cross -> Left Hook -> Heavy Haymaker!)
+      if (this.meleeTimer > 0) {
+        const p = 1 - this.meleeTimer / Math.max(0.05, this.meleeDur);
+        const strike = Math.sin(p * Math.PI);
+        if (this.meleeCombo === 0) {
+          // Right Cross
+          this.upperBody.rotation.y = 0.62 * strike;
+          this.upperBody.rotation.x = 0.22 * strike;
+          this.rightArm.rotation.x = -1.62 * strike;
+          this.rightForearm.rotation.x = -0.18 * strike;
+          this.leftArm.rotation.x = -0.85 * strike;
+          this.leftForearm.rotation.x = -1.25 * strike;
+        } else if (this.meleeCombo === 1) {
+          // Left Hook
+          this.upperBody.rotation.y = -0.68 * strike;
+          this.upperBody.rotation.x = 0.24 * strike;
+          this.leftArm.rotation.x = -1.56 * strike;
+          this.leftArm.rotation.z = -0.45 * strike;
+          this.leftForearm.rotation.x = -0.78 * strike;
+          this.rightArm.rotation.x = -0.8 * strike;
+          this.rightForearm.rotation.x = -1.2 * strike;
+        } else {
+          // Heavy Haymaker Knockout!
+          this.upperBody.rotation.y = 0.92 * strike;
+          this.upperBody.rotation.x = 0.34 * strike;
+          this.rightArm.rotation.x = -1.78 * strike;
+          this.rightArm.rotation.z = 0.42 * strike;
+          this.rightForearm.rotation.x = -0.35 * strike;
+          this.leftArm.rotation.x = -0.7 * strike;
+          this.leftForearm.rotation.x = -1.1 * strike;
+        }
       }
     }
 

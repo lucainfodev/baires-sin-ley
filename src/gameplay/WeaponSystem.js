@@ -1,6 +1,20 @@
 import * as THREE from 'three';
 
 export const WEAPONS = {
+  fists: {
+    id: 'fists',
+    name: 'PUÑOS (CUERPO A CUERPO)',
+    damage: 24,
+    cooldown: 0.34,
+    range: 2.35,
+    spread: 0,
+    adsSpread: 0,
+    pellets: 1,
+    magSize: 1,
+    reloadTime: 0,
+    auto: false,
+    isMelee: true
+  },
   pistol: {
     id: 'pistol',
     name: 'BERSA 9MM',
@@ -97,6 +111,7 @@ export class WeaponSystem {
     this.cooldown = 0;
 
     this.ammo = {
+      fists: 1,
       pistol: WEAPONS.pistol.magSize,
       smg: WEAPONS.smg.magSize,
       shotgun: WEAPONS.shotgun.magSize,
@@ -278,6 +293,7 @@ export class WeaponSystem {
       !player.inVehicle &&
       !player.vehicleAnim &&
       !this.current.isThrowable &&
+      !this.current.isMelee &&
       !this.reloading
     );
     this.laserLine.visible = showLaser;
@@ -313,7 +329,154 @@ export class WeaponSystem {
     return best;
   }
 
+  /**
+   * Close-Quarters 3-Hit Street Brawl Melee Attack (Key V anytime, or Left-Click with Fists [0])!
+   */
+  performMeleeAttack(player, targetActors, audio, onHitCallback) {
+    if (
+      this.cooldown > 0 ||
+      player.inVehicle ||
+      player.vehicleAnim ||
+      !player.alive ||
+      player.knockdownTimer > 0
+    ) {
+      return { swung: false, hit: false, isFinisher: false };
+    }
+
+    const combo = player.triggerMelee();
+    this.cooldown = combo.isFinisher ? 0.48 : 0.32;
+    const dmg = combo.step === 2 ? 48 : combo.step === 1 ? 26 : 22;
+    const fwdX = Math.sin(player.yaw);
+    const fwdZ = Math.cos(player.yaw);
+
+    let hitActor = null;
+    let bestDist = 2.45;
+    if (targetActors) {
+      for (let i = 0; i < targetActors.length; i++) {
+        const a = targetActors[i];
+        if (!a.alive) continue;
+        const dx = a.x - player.x;
+        const dz = a.z - player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > bestDist) continue;
+        const dot = dist > 0.05 ? (dx * fwdX + dz * fwdZ) / dist : 1;
+        if (dot > 0.25) {
+          bestDist = dist;
+          hitActor = a;
+        }
+      }
+    }
+
+    if (hitActor) {
+      const hitPos = new THREE.Vector3(hitActor.x, hitActor.y + 1.28, hitActor.z);
+      this._spawnSparks(hitPos, new THREE.Color(2.6, 2.2, 1.5), combo.isFinisher ? 8 : 5);
+      if (audio) audio.playImpact(combo.isFinisher ? 11.5 : 7.5);
+      const hitType = hitActor.isPoliceOfficer ? 'police_officer' : 'npc';
+      let killed = false;
+      if (onHitCallback) {
+        const res = onHitCallback(hitType, hitActor, hitPos, dmg, combo.isFinisher, fwdX, fwdZ);
+        if (res && res.killed) killed = true;
+      }
+      this.hitmarkerTimer = killed || combo.isFinisher ? 0.26 : 0.16;
+      this.hitmarkerKill = killed;
+      this.hitmarkerCrit = combo.isFinisher;
+      return { swung: true, hit: true, isFinisher: combo.isFinisher };
+    }
+
+    if (audio) audio.playBeep(175, 0.05);
+    return { swung: true, hit: false, isFinisher: combo.isFinisher };
+  }
+
+  /**
+   * Classic GTA Drive-By Shooting right out the car window or motorcycle handlebars!
+   */
+  fireDriveBy(vehicle, player, camera, collisions, targetActors, vehicles, audio, onHitCallback) {
+    if (this.cooldown > 0 || !vehicle || vehicle.exploded || !player.alive) return false;
+    this.cooldown = 0.125;
+
+    this._fireCamPos.copy(camera.position);
+    camera.getWorldDirection(this._fireBaseDir);
+    this._fireRayDir.copy(this._fireBaseDir);
+    this._fireRayDir.x += (Math.random() - 0.5) * 0.036;
+    this._fireRayDir.y += (Math.random() - 0.5) * 0.036;
+    this._fireRayDir.z += (Math.random() - 0.5) * 0.036;
+    this._fireRayDir.normalize();
+
+    const sideOff = vehicle.isMoto ? 0.35 : vehicle.halfW + 0.24;
+    const muzzlePos = new THREE.Vector3(
+      vehicle.x + Math.cos(vehicle.yaw) * sideOff,
+      vehicle.isMoto ? 1.25 : 1.15,
+      vehicle.z - Math.sin(vehicle.yaw) * sideOff
+    );
+
+    this.muzzleFlash.position.copy(muzzlePos);
+    this.muzzleFlash.scale.setScalar(0.8 + Math.random() * 0.35);
+    this.muzzleFlash.visible = true;
+    this.muzzleFlashTimer = 0.05;
+    this._spawnCasing(muzzlePos, vehicle.yaw, false);
+
+    const range = 68;
+    const staticHit = collisions.raycastStatic(
+      this._fireCamPos.x, this._fireCamPos.y, this._fireCamPos.z,
+      this._fireRayDir.x, this._fireRayDir.y, this._fireRayDir.z,
+      range
+    );
+    let bestDist = staticHit ? staticHit.distance : range;
+    let hitType = staticHit ? 'world' : 'none';
+    let hitTarget = null;
+    let isHeadshot = false;
+    let hitPoint = staticHit
+      ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
+      : this._fireCamPos.clone().addScaledVector(this._fireRayDir, range);
+
+    if (targetActors) {
+      for (let i = 0; i < targetActors.length; i++) {
+        const actor = targetActors[i];
+        if (!actor.alive) continue;
+        const h = this._rayHumanoid(this._fireCamPos, this._fireRayDir, actor);
+        if (h !== null && h.dist > 1.0 && h.dist < bestDist) {
+          bestDist = h.dist;
+          hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
+          hitTarget = actor;
+          isHeadshot = h.isHeadshot;
+          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, h.dist);
+        }
+      }
+    }
+
+    if (vehicles) {
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        if (v === vehicle) continue;
+        const t = this._raySphere(this._fireCamPos, this._fireRayDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
+        if (t !== null && t > 1.5 && t < bestDist) {
+          bestDist = t;
+          hitType = v.exploded ? 'world' : 'vehicle';
+          hitTarget = v.exploded ? null : v;
+          isHeadshot = false;
+          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, t);
+        }
+      }
+    }
+
+    this._spawnTracer(muzzlePos, hitPoint, new THREE.Color(2.9, 2.2, 0.75));
+    if (hitType !== 'none') {
+      const isFlesh = hitType === 'npc' || hitType === 'police_officer';
+      this._spawnSparks(hitPoint, isFlesh ? new THREE.Color(2.4, 0.25, 0.25) : new THREE.Color(2.8, 1.9, 0.65), 4);
+    }
+
+    if (onHitCallback) {
+      const dmg = isHeadshot ? 46 : 24;
+      onHitCallback(hitType, hitTarget, hitPoint, dmg, isHeadshot, this._fireRayDir.x, this._fireRayDir.z);
+    }
+    if (audio) audio.playGunshot(true, 0.92);
+    return { fired: true, muzzlePos };
+  }
+
   firePlayer(player, camera, collisions, targetActors, vehicles, audio, isAds, isCrouching, onHitCallback) {
+    if (this.current.isMelee) {
+      return this.performMeleeAttack(player, targetActors, audio, onHitCallback);
+    }
     if (
       this.cooldown > 0 ||
       this.reloading ||

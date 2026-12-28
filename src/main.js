@@ -16,6 +16,7 @@ import { WeaponSystem } from './gameplay/WeaponSystem.js';
 import { MissionManager } from './gameplay/MissionManager.js';
 import { WorldActivities } from './gameplay/WorldActivities.js';
 import { InteriorManager } from './gameplay/InteriorManager.js';
+import { StreetLifeSystem } from './gameplay/StreetLifeSystem.js';
 import { SubwaySystem } from './world/SubwaySystem.js';
 import { HUD } from './ui/HUD.js';
 import { Menu } from './ui/Menu.js';
@@ -83,6 +84,7 @@ class Game {
     );
     this.subway = new SubwaySystem(this.engine.scene, this.city, this.audio, this.hud);
     this.emergency = new EmergencyServices(this.engine.scene, this.vehicles, this.hud, this.audio);
+    this.streetLife = new StreetLifeSystem(this.engine.scene);
 
     this.menu = new Menu(this.uiRoot, this.minimapData, {
       onContinue: () => this.startGame(true),
@@ -229,6 +231,7 @@ class Game {
     }
     this.police.reset();
     this.emergency.reset();
+    this.streetLife.reset();
     this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
@@ -296,6 +299,7 @@ class Game {
     }
     this.police.reset();
     this.emergency.reset();
+    this.streetLife.reset();
     this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
 
@@ -449,6 +453,7 @@ class Game {
       activities: this.activities,
       interiors: this.interiors,
       subway: this.subway,
+      streetLife: this.streetLife,
       streamingStats: this.city.getStreamingStats(),
       vehicles: this.vehicles,
       npcManager: this.npcManager,
@@ -498,6 +503,7 @@ class Game {
       activities: this.activities,
       interiors: this.interiors,
       subway: this.subway,
+      streetLife: this.streetLife,
       streamingStats: this.city.getStreamingStats(),
       vehicles: this.vehicles,
       npcManager: this.npcManager,
@@ -537,7 +543,8 @@ class Game {
 
     this.engine.updateAtmosphere(dt);
 
-    // 1. Weapon switching (1: 9mm, 2: FMK-3, 3: Escopeta, 4: FAL 7.62, 5: Molotov)
+    // 1. Weapon switching (0: Puños, 1: 9mm, 2: FMK-3, 3: Escopeta, 4: FAL 7.62, 5: Molotov)
+    if (input.wasPressed('Digit0')) this.weapons.switchWeapon('fists', player);
     if (input.wasPressed('Digit1')) this.weapons.switchWeapon('pistol', player);
     if (input.wasPressed('Digit2')) this.weapons.switchWeapon('smg', player);
     if (input.wasPressed('Digit3')) this.weapons.switchWeapon('shotgun', player);
@@ -560,6 +567,8 @@ class Game {
       } else if (this.interiors.tryInteractDoor(player)) {
         input.endFrame();
         return;
+      } else if (this.streetLife.tryBuyChoripan(player, this.hud, this.audio)) {
+        // Bought a sizzling street Choripán!
       } else if (nearbyVehicle) {
         const hasNpcDriver = !!(
           !nearbyVehicle.riderEjected &&
@@ -603,13 +612,59 @@ class Game {
       if (input.wasPressed('KeyH')) {
         const isHeavy = player.inVehicle.type === 'colectivo' || player.inVehicle.type === 'pickup';
         this.audio.playHorn(isHeavy, 0.9);
+        this.streetLife.startlePigeons(player.inVehicle.x, player.inVehicle.z, 22);
+        this.npcManager.alertPanic(player.inVehicle.x, player.inVehicle.z, 13);
       }
       if (input.wasPressed('KeyT')) {
         this.activities.toggleTaxiMode(player, this.missions.state === 'active');
       }
-      // Manual roof water-cannon spray when driving a Firetruck (hold Left-Click)!
+      // Firetruck roof water cannon OR classic GTA Drive-By Shooting from cars & motos (Left-Click)!
       if (player.inVehicle.type === 'firetruck' && input.mouseDown) {
         this.emergency.sprayFromPlayerFiretruck(player.inVehicle, dt, this.weapons);
+      } else if (player.inVehicle.type !== 'firetruck' && input.mouseDown) {
+        const driveTargets = [...this.npcManager.getAllLivingNPCs(), ...this.police.getLivingOfficers()];
+        const dbRes = this.weapons.fireDriveBy(
+          player.inVehicle,
+          player,
+          this.engine.camera,
+          this.collisions,
+          driveTargets,
+          this.vehicles,
+          this.audio,
+          (hitType, target, _pt, dmg, isHeadshot, hitDirX, hitDirZ) => {
+            this.npcManager.alertPanic(player.x, player.z, 40);
+            this.streetLife.startlePigeons(player.x, player.z, 28);
+            if (hitType === 'police_officer' && target) {
+              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
+              if (killed) {
+                this.police.addCrime(1);
+                this.streetLife.spawnDrop(target.x, target.z, Math.random() > 0.45 ? 'ammo' : 'cash', 1200);
+              }
+              return { killed };
+            } else if (hitType === 'npc' && target) {
+              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
+              if (killed) {
+                this.streetLife.spawnDrop(
+                  target.x,
+                  target.z,
+                  target.isHostile && Math.random() > 0.55 ? 'medkit' : 'cash',
+                  target.isHostile ? 2200 : 650 + Math.floor(Math.random() * 900)
+                );
+                if (!target.isHostile) this.police.addCrime(1);
+              }
+              return { killed };
+            } else if (hitType === 'vehicle' && target) {
+              target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'), 'front');
+              if (target.isPolice) this.police.addCrime(1);
+              return { killed: target.exploded };
+            }
+            return null;
+          }
+        );
+        if (dbRes && dbRes.fired) {
+          this.engine.addScreenShake(0.11, 0.06);
+          this.engine.triggerFlashLight(dbRes.muzzlePos.x, dbRes.muzzlePos.y, dbRes.muzzlePos.z, 0xffc864, 5.5, 0.06);
+        }
       }
       this.activities.handleGarageKeys(input, player);
     }
@@ -624,6 +679,47 @@ class Game {
       if (input.wasPressed('KeyR')) {
         this.weapons.startReload(player, this.audio);
       }
+
+      const handleActorHit = (hitType, target, _pt, dmg, isHeadshot, hitDirX, hitDirZ) => {
+        this.npcManager.alertPanic(player.x, player.z, 42);
+        this.streetLife.startlePigeons(player.x, player.z, 32);
+        if (hitType === 'police_officer' && target) {
+          const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
+          if (killed) {
+            this.police.addCrime(1);
+            this.streetLife.spawnDrop(target.x, target.z, Math.random() > 0.45 ? 'ammo' : 'cash', 1200);
+          }
+          return { killed };
+        } else if (hitType === 'npc' && target) {
+          const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
+          if (killed) {
+            this.streetLife.spawnDrop(
+              target.x,
+              target.z,
+              target.isHostile && Math.random() > 0.5 ? 'medkit' : 'cash',
+              target.isHostile ? 2400 : 550 + Math.floor(Math.random() * 950)
+            );
+            if (!target.isHostile) this.police.addCrime(1);
+          }
+          return { killed };
+        } else if (hitType === 'vehicle' && target) {
+          target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'), 'front');
+          if (target.isPolice) this.police.addCrime(1);
+          return { killed: target.exploded };
+        } else if (this.police.isAnyPoliceNear(player.x, player.z, 48)) {
+          this.police.addCrime(1);
+        }
+        return null;
+      };
+
+      // Quick Melee Street-Brawl Punch Combo (Key V anytime!)
+      if (input.wasPressed('KeyV')) {
+        const mRes = this.weapons.performMeleeAttack(player, allActors, this.audio, handleActorHit);
+        if (mRes && mRes.hit) {
+          this.engine.addScreenShake(mRes.isFinisher ? 0.34 : 0.16, 0.12);
+        }
+      }
+
       const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
       if (wantsShoot) {
         const fireResult = this.weapons.firePlayer(
@@ -635,25 +731,7 @@ class Game {
           this.audio,
           player.isAiming,
           player.isCrouching,
-          (hitType, target, _pt, dmg, isHeadshot, hitDirX, hitDirZ) => {
-            this.npcManager.alertPanic(player.x, player.z, 42);
-            if (hitType === 'police_officer' && target) {
-              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
-              if (killed) this.police.addCrime(1);
-              return { killed };
-            } else if (hitType === 'npc' && target) {
-              const killed = target.takeDamage(dmg, hitDirX, hitDirZ, isHeadshot);
-              if (!target.isHostile && killed) this.police.addCrime(1);
-              return { killed };
-            } else if (hitType === 'vehicle' && target) {
-              target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'), 'front');
-              if (target.isPolice) this.police.addCrime(1);
-              return { killed: target.exploded };
-            } else if (this.police.isAnyPoliceNear(player.x, player.z, 48)) {
-              this.police.addCrime(1);
-            }
-            return null;
-          }
+          handleActorHit
         );
         if (fireResult && fireResult.fired) {
           const shakeAmt = this.weapons.current.id === 'shotgun' ? 0.34 : this.weapons.current.id === 'fal' ? 0.24 : 0.14;
@@ -661,6 +739,8 @@ class Game {
           this.engine.addRecoilKick(fireResult.recoilPitch || 0.02);
           const mPos = player.getMuzzleWorldPos();
           this.engine.triggerFlashLight(mPos.x, mPos.y, mPos.z, 0xffc864, 6.5, 0.07);
+        } else if (fireResult && fireResult.hit) {
+          this.engine.addScreenShake(fireResult.isFinisher ? 0.34 : 0.16, 0.12);
         }
       }
     } else {
@@ -793,6 +873,7 @@ class Game {
         if (vehicle === player.inVehicle) {
           this.engine.addScreenShake(0.24, 0.14);
           this.audio.playImpact(10);
+          this.streetLife.spawnDrop(victim.x, victim.z, 'cash', 550 + Math.floor(Math.random() * 850));
           if (!victim.isHostile) {
             this.police.addCrime(1);
             this.npcManager.alertPanic(victim.x, victim.z, 35);
@@ -803,6 +884,7 @@ class Game {
     );
 
     this.weapons.update(dt, this.collisions, allActors, this.vehicles, this.audio);
+    this.streetLife.update(dt, player, this.weapons, this.hud, this.audio);
     this.missions.update(dt, player);
     if (this.missions.missionsCompleted > prevMissionsCompleted) {
       this.saveProgress();
@@ -843,6 +925,7 @@ class Game {
       activities: this.activities,
       interiors: this.interiors,
       subway: this.subway,
+      streetLife: this.streetLife,
       streamingStats: this.city.getStreamingStats(),
       vehicles: this.vehicles,
       npcManager: this.npcManager,
