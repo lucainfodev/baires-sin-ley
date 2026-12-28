@@ -419,11 +419,11 @@ export class Engine {
 
     this._desiredPos.set(idealX, idealY, idealZ);
 
-    // Clamp indoor camera cleanly inside the 3D room walls & ceiling (no wall/ceiling clipping!)
+    // Clamp indoor camera cleanly inside the 12m x 10m 3D room walls & 4m ceiling
     if (isIndoors) {
-      this._desiredPos.x = Math.max(895.3, Math.min(904.7, this._desiredPos.x));
-      this._desiredPos.y = Math.max(1.2, Math.min(3.35, this._desiredPos.y));
-      this._desiredPos.z = Math.max(896.1, Math.min(903.9, this._desiredPos.z));
+      this._desiredPos.x = Math.max(894.5, Math.min(905.5, this._desiredPos.x));
+      this._desiredPos.y = Math.max(1.2, Math.min(3.55, this._desiredPos.y));
+      this._desiredPos.z = Math.max(895.5, Math.min(904.5, this._desiredPos.z));
       this.scene.fog.density = 0.001;
     }
 

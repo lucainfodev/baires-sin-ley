@@ -155,11 +155,16 @@ const RIM_INNER_MAT = new THREE.MeshStandardMaterial({ color: 0x262b33, metalnes
 const CHROME_MAT = new THREE.MeshStandardMaterial({ color: 0xd8dfe8, metalness: 0.9, roughness: 0.16 });
 const DARK_TRIM_MAT = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.62, metalness: 0.28 });
 const GLASS_MAT = new THREE.MeshStandardMaterial({
-  color: 0x0f1f30,
-  metalness: 0.62,
+  color: 0x0e1d2e,
+  metalness: 0.55,
   roughness: 0.1,
+  transparent: true,
+  opacity: 0.72,
   envMapIntensity: 1.35
 });
+const INTERIOR_SEAT_MAT = new THREE.MeshStandardMaterial({ color: 0x1c1e24, roughness: 0.85 });
+const BADGE_BLUE_MAT = new THREE.MeshStandardMaterial({ color: 0x1b4d8a, metalness: 0.65, roughness: 0.25 });
+const REVERSE_WHITE_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.4, 1.35) });
 
 const HEADLIGHT_HDR_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.65, 1.28) });
 const TURN_AMBER_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.85, 0.18) });
@@ -384,13 +389,17 @@ export class Vehicle {
       this.headlightBeams.push(beam);
     }
 
-    // Detailed Taillight Clusters
+    // Detailed Taillight Clusters (Brake Red + Amber Turn + White Reverse Lens)
     const tlY = this.type === 'colectivo' ? 0.88 : this.type === 'pickup' ? 0.86 : 0.72;
     const tlZ = -l * 0.5 - 0.02;
     for (const side of [-1, 1]) {
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.2, 0.08), TAILLIGHT_HDR_MAT);
-      tl.position.set(side * w * 0.32, tlY, tlZ);
-      g.add(tl);
+      const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.24, 0.07), DARK_TRIM_MAT);
+      bezel.position.set(side * w * 0.31, tlY, tlZ + 0.01);
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.08), TAILLIGHT_HDR_MAT);
+      tl.position.set(side * w * 0.35, tlY, tlZ - 0.01);
+      const rev = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.16, 0.08), REVERSE_WHITE_MAT);
+      rev.position.set(side * w * 0.2, tlY, tlZ - 0.01);
+      g.add(bezel, tl, rev);
       this.taillights.push(tl);
     }
 
@@ -500,7 +509,34 @@ export class Vehicle {
     const glassMesh = new THREE.Mesh(glassGeo, GLASS_MAT);
     g.add(glassMesh);
 
-    // Chrome/dark bumpers, slatted radiator grille, door handles, side mirrors & wipers
+    // Visible cabin interior (dashboard, steering wheel, front seats & headrests) + wipers + fender antenna!
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(w * 0.74, 0.18, 0.32), DARK_TRIM_MAT);
+    dash.position.set(0, 1.02, hl * 0.24);
+    const wheelRing = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.025, 6, 12), DARK_TRIM_MAT);
+    wheelRing.position.set(w * 0.2, 1.12, hl * 0.14);
+    wheelRing.rotation.x = 0.55;
+    g.add(dash, wheelRing);
+    for (const sx of [-w * 0.2, w * 0.2]) {
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.12), INTERIOR_SEAT_MAT);
+      seat.position.set(sx, 1.08, -0.18);
+      seat.rotation.x = -0.15;
+      const headr = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.1), INTERIOR_SEAT_MAT);
+      headr.position.set(sx, 1.34, -0.22);
+      g.add(seat, headr);
+    }
+    // Dual windshield wipers & thin metallic radio antenna on front fender
+    for (const wx of [-0.28, 0.22]) {
+      const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.025, 0.025), DARK_TRIM_MAT);
+      wiper.position.set(wx, 1.02, hl * 0.39);
+      wiper.rotation.z = 0.18;
+      g.add(wiper);
+    }
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.012, 0.78, 5), CHROME_MAT);
+    antenna.position.set(w * 0.44, 1.34, hl * 0.48);
+    antenna.rotation.x = -0.18;
+    g.add(antenna);
+
+    // Chrome/dark bumpers, slatted radiator grille with blue oval emblem, door handles & mirrors
     const bumperMat = this.type === 'sedan' ? CHROME_MAT : DARK_TRIM_MAT;
     const bF = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.18, 0.22), bumperMat);
     bF.position.set(0, 0.42, hl + 0.06);
@@ -508,12 +544,18 @@ export class Vehicle {
     bR.position.set(0, 0.42, -hl - 0.06);
     g.add(bF, bR);
 
-    // Radiator grille + horizontal chrome bars
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.46, 0.22, 0.08), DARK_TRIM_MAT);
+    // Multi-slat radiator grille + classic oval badge (inspired by the Falcon cover art!)
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.48, 0.24, 0.08), DARK_TRIM_MAT);
     grille.position.set(0, 0.68, hl + 0.01);
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(w * 0.44, 0.04, 0.1), CHROME_MAT);
-    slat.position.set(0, 0.68, hl + 0.02);
-    g.add(grille, slat);
+    const slat1 = new THREE.Mesh(new THREE.BoxGeometry(w * 0.46, 0.028, 0.1), CHROME_MAT);
+    slat1.position.set(0, 0.73, hl + 0.02);
+    const slat2 = slat1.clone();
+    slat2.position.y = 0.63;
+    const emblem = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.04, 10), BADGE_BLUE_MAT);
+    emblem.rotation.x = Math.PI / 2;
+    emblem.scale.set(1.35, 1, 0.72);
+    emblem.position.set(0, 0.68, hl + 0.055);
+    g.add(grille, slat1, slat2, emblem);
 
     // Door handles + side trim strip + sculpted mirrors
     for (const side of [-1, 1]) {
@@ -761,6 +803,28 @@ export class Vehicle {
     const bR = bF.clone();
     bR.position.z = -hl - 0.05;
     g.add(lower, band, glass, acPod, marquee, bF, bR);
+
+    // Window mullions, bus side mirrors, double passenger doors & roof clearance lights!
+    for (let mz = -hl + 1.1; mz <= hl - 1.1; mz += 1.35) {
+      const mullion = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.94, 0.09), this.bodyMat);
+      mullion.position.set(0, 2.08, mz);
+      g.add(mullion);
+    }
+    for (const side of [-1, 1]) {
+      const mirArm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.05), DARK_TRIM_MAT);
+      mirArm.position.set(side * (w * 0.5 + 0.12), 2.15, hl - 0.25);
+      const mirHead = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 0.14), DARK_TRIM_MAT);
+      mirHead.position.set(side * (w * 0.5 + 0.24), 2.04, hl - 0.22);
+      g.add(mirArm, mirHead);
+    }
+    // Roof clearance amber/red marker lights
+    for (const mx of [-0.95, 0, 0.95]) {
+      const roofAmber = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.08), TURN_AMBER_MAT);
+      roofAmber.position.set(mx, 2.91, hl - 0.35);
+      const roofRed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.08), TAILLIGHT_HDR_MAT);
+      roofRed.position.set(mx, 2.91, -hl + 0.14);
+      g.add(roofAmber, roofRed);
+    }
 
     const plateMat = makePlateMaterial(this.spec.plate);
     const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.26), plateMat);

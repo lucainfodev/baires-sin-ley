@@ -155,12 +155,24 @@ export class Player {
     shoulderBar.castShadow = true;
     this.upperBody.add(shoulderBar);
 
-    // Metallic zipper trim & jacket pockets
+    // Metallic zipper trim, angled 3D leather lapels, chest pockets & side gun holster!
     const zipL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.5, 0.02), metalMat);
     zipL.position.set(-0.075, 0.33, 0.145);
     const zipR = zipL.clone();
     zipR.position.x = 0.075;
-    this.upperBody.add(zipL, zipR);
+    const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.24, 0.04), leatherMat);
+    lapelL.position.set(-0.11, 0.48, 0.15);
+    lapelL.rotation.z = 0.26;
+    const lapelR = lapelL.clone();
+    lapelR.position.x = 0.11;
+    lapelR.rotation.z = -0.26;
+    const pocketL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.09, 0.025), collarMat);
+    pocketL.position.set(-0.15, 0.22, 0.15);
+    const pocketR = pocketL.clone();
+    pocketR.position.x = 0.15;
+    const holster = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.18, 0.12), beltMat);
+    holster.position.set(0.24, -0.02, 0.02);
+    this.upperBody.add(zipL, zipR, lapelL, lapelR, pocketL, pocketR, holster);
 
     // Raised anatomically curved jacket collar
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.165, 0.12, 14, 1, true, 0.4, Math.PI * 1.75), collarMat);
@@ -195,14 +207,21 @@ export class Player {
     earR.position.x = 0.135;
     this.headGroup.add(nose, earL, earR);
 
-    // Sculpted layered dark hair
+    // Sculpted layered dark hair + swept-back pompadour wave & sideburns (matches cover art!)
     const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.162, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
     hairCap.scale.set(0.92, 1.04, 1.0);
     hairCap.position.set(0, 0.255, -0.015);
+    const hairWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 10), hairMat);
+    hairWave.rotation.z = Math.PI / 2;
+    hairWave.position.set(0, 0.375, 0.065);
     const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.148, 14, 10), hairMat);
     hairBack.scale.set(0.92, 0.82, 0.72);
     hairBack.position.set(0, 0.25, -0.065);
-    this.headGroup.add(hairCap, hairBack);
+    const sideburnL = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.09, 0.045), hairMat);
+    sideburnL.position.set(-0.132, 0.25, 0.025);
+    const sideburnR = sideburnL.clone();
+    sideburnR.position.x = 0.132;
+    this.headGroup.add(hairCap, hairWave, hairBack, sideburnL, sideburnR);
 
     // Smooth Two-Segment Capsule Arms + Rounded Hands
     this.leftArm = new THREE.Group();
@@ -220,10 +239,12 @@ export class Player {
 
     const lLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.19, 8, 12), leatherMat);
     lLower.position.y = -0.13;
+    const lWatch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.032, 10), metalMat);
+    lWatch.position.y = -0.23;
     const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), skinMat);
     lHand.scale.set(0.85, 1.15, 0.95);
     lHand.position.y = -0.28;
-    this.leftForearm.add(lLower, lHand);
+    this.leftForearm.add(lLower, lWatch, lHand);
 
     this.rightArm = new THREE.Group();
     this.rightArm.position.set(0.31, 0.55, 0);

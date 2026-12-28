@@ -201,6 +201,12 @@ export class CityBuilder {
       treeCrownGeo: new THREE.DodecahedronGeometry(2.05, 0),
       signalBoxGeo: new THREE.BoxGeometry(0.45, 1.35, 0.45),
       signalLensGeo: new THREE.SphereGeometry(0.16, 6, 6),
+      acUnitGeo: new THREE.BoxGeometry(0.95, 0.62, 0.45),
+      spireGeo: new THREE.CylinderGeometry(0.06, 0.16, 7.5, 6),
+      beaconGeo: new THREE.SphereGeometry(0.22, 6, 6),
+      ironRailMat: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.72, roughness: 0.4 }),
+      acMat: new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.68, metalness: 0.2 }),
+      beaconMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.3, 0.3) }),
 
       sidewalkMat: new THREE.MeshStandardMaterial({
         map: swPBR.map,
@@ -655,6 +661,11 @@ export class CityBuilder {
     const concreteT = [];
     const corniceT = [];
     const balconyT = [];
+    const balconyRailT = [];
+    const acUnitT = [];
+    const penthouseT = [];
+    const spireT = [];
+    const beaconT = [];
     const tankT = [];
     const newsSpots = [];
     const binSpots = [];
@@ -673,9 +684,26 @@ export class CityBuilder {
       corniceT.push({ x: cx, y: h + 0.4, z: cz, sx: w + 0.55, sy: 0.65, sz: d + 0.55 });
       if (addBalconies && h >= 9) {
         for (let by = 4.6; by < h - 1.5; by += 3.2) {
-          balconyT.push({ x: cx, y: by, z: cz + d * 0.5 + 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
-          balconyT.push({ x: cx, y: by, z: cz - d * 0.5 - 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
+          const bw = w * 0.72;
+          balconyT.push({ x: cx, y: by, z: cz + d * 0.5 + 0.38, sx: bw, sy: 0.24, sz: 0.8 });
+          balconyT.push({ x: cx, y: by, z: cz - d * 0.5 - 0.38, sx: bw, sy: 0.24, sz: 0.8 });
+          // 3D wrought-iron top railing & corner posts
+          balconyRailT.push({ x: cx, y: by + 0.88, z: cz + d * 0.5 + 0.74, sx: bw, sy: 0.08, sz: 0.08 });
+          balconyRailT.push({ x: cx, y: by + 0.46, z: cz + d * 0.5 + 0.74, sx: bw, sy: 0.05, sz: 0.05 });
+          balconyRailT.push({ x: cx, y: by + 0.88, z: cz - d * 0.5 - 0.74, sx: bw, sy: 0.08, sz: 0.08 });
+          balconyRailT.push({ x: cx, y: by + 0.46, z: cz - d * 0.5 - 0.74, sx: bw, sy: 0.05, sz: 0.05 });
+          // Authentic Buenos Aires exterior split AC units mounted beside balconies!
+          acUnitT.push({ x: cx + bw * 0.38, y: by + 1.45, z: cz + d * 0.5 + 0.24 });
+          acUnitT.push({ x: cx - bw * 0.38, y: by + 1.45, z: cz - d * 0.5 - 0.24 });
         }
+      }
+      // Rooftop elevator mechanical penthouse & tall-tower aviation spire
+      if (h > 18) {
+        penthouseT.push({ x: cx - w * 0.16, y: h + 1.8, z: cz + d * 0.14, sx: w * 0.32, sy: 3.0, sz: d * 0.32 });
+      }
+      if (h > 30) {
+        spireT.push({ x: cx + w * 0.18, y: h + 4.0, z: cz - d * 0.18 });
+        beaconT.push({ x: cx + w * 0.18, y: h + 7.85, z: cz - d * 0.18 });
       }
     };
 
@@ -938,6 +966,11 @@ export class CityBuilder {
     buildInst(concreteT, sh.unitBox, sh.concreteMat, true);
     buildInst(corniceT, sh.unitBox, sh.trimMat, false);
     buildInst(balconyT, sh.unitBox, sh.balconyMat, false);
+    buildInst(balconyRailT, sh.unitBox, sh.ironRailMat, false);
+    buildInst(acUnitT, sh.acUnitGeo, sh.acMat, false);
+    buildInst(penthouseT, sh.unitBox, sh.trimMat, false);
+    buildInst(spireT, sh.spireGeo, sh.ironRailMat, false);
+    buildInst(beaconT, sh.beaconGeo, sh.beaconMat, false);
     buildInst(tankT, sh.unitCyl, sh.trimMat, false);
 
     if (newsSpots.length) {
