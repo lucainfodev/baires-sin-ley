@@ -63,6 +63,7 @@ export class Engine {
     this._tmpSky = new THREE.Color();
     this._tmpFog = new THREE.Color();
     this._tmpKey = new THREE.Color();
+    this.recoilPitchOffset = 0;
 
     this._setupEnvironmentMap();
     this._setupLighting();
@@ -342,6 +343,10 @@ export class Engine {
     this.shakeTime = Math.max(this.shakeTime, duration);
   }
 
+  addRecoilKick(pitchRad = 0.032) {
+    this.recoilPitchOffset = Math.min(0.22, this.recoilPitchOffset + pitchRad);
+  }
+
   updateDynamicLights(dt, player) {
     const sx = Math.round(player.x * 0.5) * 2;
     const sz = Math.round(player.z * 0.5) * 2;
@@ -383,13 +388,26 @@ export class Engine {
   updateCamera(dt, target, isDriving, input, collisions, isIndoors = false) {
     const mouseDelta = input.consumeMouseDelta();
     if (Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001) {
-      this.camYaw -= mouseDelta.x * 0.0028;
-      const maxPitch = isIndoors ? 0.32 : 0.85;
-      this.camPitch = Math.max(0.08, Math.min(maxPitch, this.camPitch + mouseDelta.y * 0.0022));
+      const sensX = !isDriving && target.isAiming ? 0.0021 : 0.0028;
+      const sensY = !isDriving && target.isAiming ? 0.0019 : 0.0025;
+      this.camYaw -= mouseDelta.x * sensX;
+      // Full vertical look range: negative pitch = looking way UP (sky / rooftops / Obelisco!), positive = looking DOWN
+      const minPitch = isIndoors ? -0.45 : isDriving ? -0.46 : -1.08;
+      const maxPitch = isIndoors ? 0.48 : 0.96;
+      this.camPitch = Math.max(minPitch, Math.min(maxPitch, this.camPitch + mouseDelta.y * sensY));
     }
-    if (isIndoors && this.camPitch > 0.32) {
+    if (isIndoors && this.camPitch > 0.48) {
       this.camPitch += (0.24 - this.camPitch) * Math.min(1, dt * 8);
     }
+
+    // Smooth elastic gun recoil recovery
+    if (this.recoilPitchOffset > 0.0005) {
+      this.recoilPitchOffset *= Math.exp(-11 * dt);
+    } else {
+      this.recoilPitchOffset = 0;
+    }
+
+    const effectivePitch = Math.max(-1.18, Math.min(0.98, this.camPitch - this.recoilPitchOffset));
 
     if (isDriving) {
       const speed = Math.abs(target.speed || 0);
@@ -406,7 +424,6 @@ export class Engine {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
     } else {
-      // Gentle auto-follow camera nudge when running sideways on foot without mouse/ADS
       if (Math.abs(mouseDelta.x) < 0.01 && target.isMoving && !target.isAiming && !target.aimTimer) {
         let strafeInput = 0;
         if (input.isDown('KeyD') || input.isDown('ArrowRight')) strafeInput += 1;
@@ -415,10 +432,9 @@ export class Engine {
           this.camYaw -= strafeInput * dt * 1.15;
         }
       }
-      // Smooth ADS zoom FOV (Right-Click aiming over the shoulder!)
-      const targetFov = target.isAiming ? 46 : 60;
+      const targetFov = target.isAiming ? 45 : 60;
       if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
         this.camera.updateProjectionMatrix();
       }
     }
@@ -426,25 +442,25 @@ export class Engine {
     const isBus = isDriving && target.type === 'colectivo';
     const isMoto = isDriving && !!target.isMoto;
     const isAds = !isDriving && !isIndoors && !!target.isAiming;
-    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isMoto ? 6.6 : isDriving ? 10.0 : isAds ? 3.5 : 5.4;
-    const height = isIndoors ? 1.05 : isBus ? 5.2 : isMoto ? 2.55 : isDriving ? 3.8 : isAds ? 1.15 : 2.25;
-    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isMoto ? 1.35 : isDriving ? 1.5 : target.isCrouching ? 1.25 : 1.65;
+    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isMoto ? 6.6 : isDriving ? 10.0 : isAds ? 3.15 : 5.2;
+    const height = isIndoors ? 1.05 : isBus ? 5.2 : isMoto ? 2.55 : isDriving ? 3.8 : isAds ? 0.55 : 1.75;
+    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isMoto ? 1.35 : isDriving ? 1.5 : target.isCrouching ? 1.2 : 1.62;
 
-    // Over-the-right-shoulder lateral offset during ADS aiming!
-    const shoulderOffset = isAds ? 0.68 : 0;
+    const shoulderOffset = isAds ? 0.66 : !isDriving && !isIndoors ? 0.24 : 0;
     const rightX = Math.cos(this.camYaw);
     const rightZ = -Math.sin(this.camYaw);
     const pivotX = target.x + rightX * shoulderOffset;
     const pivotZ = target.z + rightZ * shoulderOffset;
 
-    const horizDist = dist * Math.cos(this.camPitch);
+    // When tilting steeply upward (negative pitch), keep camera cleanly above pavement while rotating view up!
+    const orbitPitch = Math.max(-0.36, effectivePitch);
+    const horizDist = dist * Math.cos(orbitPitch);
     const idealX = pivotX + Math.sin(this.camYaw) * horizDist;
-    const idealY = pivotY + height * 0.45 + dist * Math.sin(this.camPitch);
+    const idealY = Math.max(0.68, pivotY + height * 0.35 + dist * Math.sin(orbitPitch));
     const idealZ = pivotZ + Math.cos(this.camYaw) * horizDist;
 
     this._desiredPos.set(idealX, idealY, idealZ);
 
-    // Clamp indoor camera cleanly inside the 12m x 10m 3D room walls & 4m ceiling
     if (isIndoors) {
       this._desiredPos.x = Math.max(894.5, Math.min(905.5, this._desiredPos.x));
       this._desiredPos.y = Math.max(1.2, Math.min(3.55, this._desiredPos.y));
@@ -467,18 +483,19 @@ export class Engine {
           fullDist
         );
         if (hit) {
-          const safeDist = Math.max(1.6, hit.distance - 0.65);
+          const safeDist = Math.max(1.4, hit.distance - 0.55);
           this._desiredPos.set(
             pivotX + this._rayDir.x * safeDist,
-            Math.max(1.1, pivotY + this._rayDir.y * safeDist),
+            Math.max(0.68, pivotY + this._rayDir.y * safeDist),
             pivotZ + this._rayDir.z * safeDist
           );
         }
       }
     }
 
-    const smooth = 1 - Math.exp(-(isDriving ? 10.0 : 13.5) * dt);
-    this.camPos.lerp(this._desiredPos, smooth);
+    const smoothPos = 1 - Math.exp(-(isAds ? 22.0 : isDriving ? 10.5 : 15.0) * dt);
+    const smoothLook = 1 - Math.exp(-(isAds ? 28.0 : isDriving ? 12.0 : 20.0) * dt);
+    this.camPos.lerp(this._desiredPos, smoothPos);
 
     let sx = 0;
     let sy = 0;
@@ -493,11 +510,15 @@ export class Engine {
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
 
-    const lookAhead = isDriving ? 2.5 : 0.75;
-    const lookX = pivotX - Math.sin(this.camYaw) * lookAhead;
-    const lookZ = pivotZ - Math.cos(this.camYaw) * lookAhead;
-    this._desiredLook.set(lookX, pivotY + 0.25, lookZ);
-    this.camLookAt.lerp(this._desiredLook, smooth);
+    // True full-pitch aim target (allows looking all the way up to skyscrapers & Obelisco apex!)
+    const lookDist = isDriving ? 11.0 : 14.0;
+    const cosP = Math.cos(effectivePitch);
+    const sinP = Math.sin(effectivePitch);
+    const lookX = pivotX - Math.sin(this.camYaw) * cosP * lookDist;
+    const lookY = pivotY + 0.1 - sinP * lookDist;
+    const lookZ = pivotZ - Math.cos(this.camYaw) * cosP * lookDist;
+    this._desiredLook.set(lookX, lookY, lookZ);
+    this.camLookAt.lerp(this._desiredLook, smoothLook);
     this.camera.lookAt(this.camLookAt);
 
     if (this.skyGroup) {

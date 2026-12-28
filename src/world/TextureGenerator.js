@@ -590,7 +590,7 @@ export class TextureGenerator {
   }
 
   getObeliskPBR() {
-    const key = 'pbr_obelisk';
+    const key = 'pbr_obelisk_v3';
     if (this.cache.has(key)) return this.cache.get(key);
 
     const w = 256;
@@ -600,35 +600,33 @@ export class TextureGenerator {
     const dCtx = diffC.getContext('2d');
     const hCtx = heightC.getContext('2d');
 
-    dCtx.fillStyle = '#d6d3c9';
+    // Authentic bright ivory-white Córdoba stone panels of the Obelisco de Buenos Aires
+    dCtx.fillStyle = '#eceae2';
     dCtx.fillRect(0, 0, w, h);
-    hCtx.fillStyle = '#d0d0d0';
+    hCtx.fillStyle = '#dcdcdc';
     hCtx.fillRect(0, 0, w, h);
 
-    for (let y = 0; y < h; y += 24) {
-      const shade = 200 + ((y * 13) % 14);
-      dCtx.fillStyle = `rgb(${shade}, ${shade - 2}, ${shade - 8})`;
-      dCtx.fillRect(0, y, w, 22);
-      dCtx.fillStyle = 'rgba(35, 38, 42, 0.32)';
-      dCtx.fillRect(0, y + 22, w, 2);
-      hCtx.fillStyle = '#505050';
-      hCtx.fillRect(0, y + 22, w, 2);
+    for (let y = 0; y < h; y += 16) {
+      const shade = 230 + ((y * 7) % 12);
+      dCtx.fillStyle = `rgb(${shade}, ${shade - 2}, ${shade - 6})`;
+      dCtx.fillRect(0, y, w, 15);
+      dCtx.fillStyle = 'rgba(70, 74, 82, 0.22)';
+      dCtx.fillRect(0, y + 15, w, 1);
+      hCtx.fillStyle = '#707070';
+      hCtx.fillRect(0, y + 15, w, 1);
     }
 
-    for (let y = 0; y < h; y += 48) {
-      dCtx.fillStyle = 'rgba(35, 38, 42, 0.22)';
-      dCtx.fillRect(128, y, 2, 24);
-      dCtx.fillRect(64, y + 24, 2, 24);
-      dCtx.fillRect(192, y + 24, 2, 24);
-      hCtx.fillStyle = '#505050';
-      hCtx.fillRect(128, y, 2, 24);
-      hCtx.fillRect(64, y + 24, 2, 24);
-      hCtx.fillRect(192, y + 24, 2, 24);
+    for (let y = 0; y < h; y += 32) {
+      const xOff = (y / 32) % 2 === 0 ? 84 : 170;
+      dCtx.fillStyle = 'rgba(70, 74, 82, 0.16)';
+      dCtx.fillRect(xOff, y, 1, 16);
+      hCtx.fillStyle = '#808080';
+      hCtx.fillRect(xOff, y, 1, 16);
     }
 
     const pbr = {
-      map: this._wrapTexture(diffC, 1, 2, true),
-      normalMap: this._heightToNormalTexture(heightC, 1.8, 1, 2)
+      map: this._wrapTexture(diffC, 1, 4, true),
+      normalMap: this._heightToNormalTexture(heightC, 1.0, 1, 4)
     };
     this.cache.set(key, pbr);
     return pbr;

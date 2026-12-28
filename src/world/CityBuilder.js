@@ -618,72 +618,149 @@ export class CityBuilder {
   _buildObelisco() {
     const group = new THREE.Group();
 
-    const island = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.8, 6.3, 0.48, 16),
-      new THREE.MeshStandardMaterial({ color: 0x5c626b, roughness: 0.82 })
-    );
-    island.position.y = 0.24;
-    island.receiveShadow = true;
-    group.add(island);
+    // 1. Wide Plaza de la República stepped granite roundabout esplanade
+    const graniteMat = new THREE.MeshStandardMaterial({ color: 0x6c717a, roughness: 0.78 });
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0x8b9099, roughness: 0.72 });
+    const grassPlazaMat = new THREE.MeshStandardMaterial({ color: 0x264d2b, roughness: 0.92 });
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x3b3024, metalness: 0.72, roughness: 0.38 });
+    const ironFenceMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, metalness: 0.75, roughness: 0.42 });
 
-    const accentRing = new THREE.Mesh(
-      new THREE.RingGeometry(4.5, 5.0, 24),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.45, 1.05, 1.7), side: THREE.DoubleSide })
-    );
-    accentRing.rotation.x = -Math.PI / 2;
-    accentRing.position.y = 0.5;
-    group.add(accentRing);
+    const outerCurb = new THREE.Mesh(new THREE.CylinderGeometry(10.6, 11.0, 0.36, 32), curbMat);
+    outerCurb.position.y = 0.18;
+    outerCurb.receiveShadow = true;
+    const innerPlaza = new THREE.Mesh(new THREE.CylinderGeometry(9.4, 9.6, 0.48, 32), graniteMat);
+    innerPlaza.position.y = 0.24;
+    innerPlaza.receiveShadow = true;
+    const lawnRing = new THREE.Mesh(new THREE.RingGeometry(6.8, 9.3, 32), grassPlazaMat);
+    lawnRing.rotation.x = -Math.PI / 2;
+    lawnRing.position.y = 0.49;
+    const basePlatform = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.38, 8.2), curbMat);
+    basePlatform.position.y = 0.56;
+    basePlatform.receiveShadow = true;
+    group.add(outerCurb, innerPlaza, lawnRing, basePlatform);
 
+    // Subtle decorative low black perimeter bollards around the Obelisco esplanade
+    const bollardGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.85, 8);
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const b = new THREE.Mesh(bollardGeo, ironFenceMat);
+      b.position.set(Math.cos(ang) * 9.8, 0.78, Math.sin(ang) * 9.8);
+      group.add(b);
+    }
+
+    // 2. Iconic Bright White Córdoba-Stone Obelisk Shaft (authentic 67.5m proportions: 6.4m base -> 3.3m top!)
     const obPBR = this.tex.getObeliskPBR();
     const stoneMat = new THREE.MeshStandardMaterial({
       map: obPBR.map,
       normalMap: obPBR.normalMap,
-      normalScale: new THREE.Vector2(0.8, 0.8),
-      color: 0xe2dfd5,
-      roughness: 0.72,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      color: 0xf4f2ea,
+      emissive: new THREE.Color(0x2d2b25),
+      emissiveIntensity: 0.38,
+      roughness: 0.62,
       metalness: 0.04
     });
 
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.6, 5.2), stoneMat);
-    plinth.position.y = 1.25;
-    plinth.castShadow = true;
-    plinth.receiveShadow = true;
-    group.add(plinth);
-
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 2.38, 43, 4), stoneMat);
+    // Clean sleek 4-sided tapered shaft rising directly from basePlatform (no blocky pedestal!)
+    // Cylinder radius for square of side S is S / sqrt(2): base 6.4m -> r=4.525, top 3.3m -> r=2.333
+    const shaftH = 59.8;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.333, 4.525, shaftH, 4, 1, false), stoneMat);
     shaft.rotation.y = Math.PI / 4;
-    shaft.position.y = 23.4;
+    shaft.position.y = 0.74 + shaftH * 0.5; // y = 0.74 to y = 60.54
     shaft.castShadow = true;
     shaft.receiveShadow = true;
     group.add(shaft);
 
-    const winMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.2, 0.75) });
-    for (let side = 0; side < 4; side++) {
-      const ang = (side * Math.PI) / 2;
-      const w = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.72, 0.12), winMat);
-      w.position.set(Math.sin(ang) * 1.15, 42.5, Math.cos(ang) * 1.15);
-      w.rotation.y = ang;
-      group.add(w);
-    }
+    // Subtle crisp architectural molding band right beneath the pyramidion apex
+    const crownBand = new THREE.Mesh(new THREE.BoxGeometry(3.44, 0.28, 3.44), curbMat);
+    crownBand.position.y = 60.5;
+    group.add(crownBand);
 
-    const apex = new THREE.Mesh(new THREE.ConeGeometry(1.35, 4.4, 4), stoneMat);
+    // 3. Authentic Sharp Monumental Pyramidion Apex (y = 60.54 -> 67.54m!)
+    const apexH = 7.0;
+    const apex = new THREE.Mesh(new THREE.ConeGeometry(2.333, apexH, 4), stoneMat);
     apex.rotation.y = Math.PI / 4;
-    apex.position.y = 47.0;
+    apex.position.y = 60.54 + apexH * 0.5;
+    apex.castShadow = true;
     group.add(apex);
 
+    // Lightning rod (pararrayos) + subtle aviation red beacon at the very tip (69.5m)
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.06, 2.4, 6), ironFenceMat);
+    rod.position.y = 68.6;
     const tipLight = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 8, 8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.3, 0.3) })
+      new THREE.SphereGeometry(0.26, 8, 8),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.28, 0.25) })
     );
-    tipLight.position.y = 49.4;
-    group.add(tipLight);
+    tipLight.position.y = 69.85;
+    group.add(rod, tipLight);
 
-    const obeliskGlow = new THREE.PointLight(0xffe0ad, 3.6, 52, 1.5);
-    obeliskGlow.position.set(0, 10, 0);
-    group.add(obeliskGlow);
+    // 4. Four Iconic Recessed Apex Windows with Venetian-Style Louvers right below the pyramidion!
+    const winFrameMat = new THREE.MeshStandardMaterial({ color: 0x20242c, roughness: 0.6 });
+    const winGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.32, 0.95) });
+    for (let side = 0; side < 4; side++) {
+      const ang = (side * Math.PI) / 2;
+      const wg = new THREE.Group();
+      const faceDist = 1.72; // half-width of shaft at y=58.5m (~3.42m wide)
+      wg.position.set(Math.sin(ang) * faceDist, 58.6, Math.cos(ang) * faceDist);
+      wg.rotation.y = ang;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.32, 0.12), winFrameMat);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 1.12), winGlowMat);
+      pane.position.z = 0.068;
+      // 3 horizontal louver slats
+      for (const ly of [-0.3, 0, 0.3]) {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.07, 0.14), winFrameMat);
+        slat.position.set(0, ly, 0.02);
+        wg.add(slat);
+      }
+      wg.add(frame, pane);
+      group.add(wg);
+    }
+
+    // 5. Iconic Bronze West Entry Door + 4 Commemorative Historical Inscription Plaques!
+    const doorGroup = new THREE.Group();
+    doorGroup.position.set(-3.14, 2.2, 0);
+    doorGroup.rotation.y = -Math.PI / 2;
+    const doorSurround = new THREE.Mesh(new THREE.BoxGeometry(2.1, 3.3, 0.26), curbMat);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(1.55, 2.8, 0.3), bronzeMat);
+    doorPanel.position.y = -0.15;
+    const doorStep = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.32, 0.9), curbMat);
+    doorStep.position.set(0, -1.45, 0.45);
+    doorGroup.add(doorSurround, doorPanel, doorStep);
+    group.add(doorGroup);
+
+    // Commemorative bronze inscription tablets on all 4 lower faces
+    for (let side = 0; side < 4; side++) {
+      const ang = (side * Math.PI) / 2;
+      const plaque = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.78, 0.1), bronzeMat);
+      const dist = 3.04;
+      plaque.position.set(Math.sin(ang) * dist, 5.4, Math.cos(ang) * dist);
+      plaque.rotation.y = ang;
+      group.add(plaque);
+    }
+
+    // 6. Famous "BA" Green Civic Monument Sign on the South-East plaza garden!
+    const baTex = this.tex.getSignTexture('  BA  ', '#154d2b', '#e8f7ea', '#43b868');
+    const baMat = new THREE.MeshBasicMaterial({ map: baTex, color: new THREE.Color(1.15, 1.15, 1.15) });
+    const baSign = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.55, 0.45), baMat);
+    baSign.position.set(0, 1.32, 8.2);
+    group.add(baSign);
+
+    // 7. Dramatic Warm Architectural Floodlights washing the 67.5m white stone faces at night!
+    const floodSpots = [
+      [0, 14, 7.5],
+      [0, 14, -7.5],
+      [7.5, 42, 0],
+      [-7.5, 42, 0]
+    ];
+    for (const [fx, fy, fz] of floodSpots) {
+      const fl = new THREE.PointLight(0xffe6bd, 5.5, 62, 1.35);
+      fl.position.set(fx, fy, fz);
+      group.add(fl);
+    }
 
     this.exteriorRoot.add(group);
-    this.collisions.addBox(-5.2, -5.2, 5.2, 5.2, 50, 'obelisco');
+    // Circular/square collision footprint matches the 8.4m central monument base (allowing cars around the roundabout!)
+    this.collisions.addBox(-4.6, -4.6, 4.6, 4.6, 70, 'obelisco');
   }
 
   // ==================== 5x5 ZONE CHUNK STREAMER ====================

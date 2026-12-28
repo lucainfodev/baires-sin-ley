@@ -46,6 +46,7 @@ export class Player {
     this.isAiming = false;
     this.isCrouching = false;
     this.isArrestedDown = false;
+    this.vehicleAnim = null;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
 
@@ -441,14 +442,264 @@ export class Player {
   }
 
   enterVehicle(vehicle) {
+    this.vehicleAnim = null;
     this.inVehicle = vehicle;
     vehicle.driver = this;
+    vehicle.setDoorOpen(0);
     this.vx = 0;
     this.vz = 0;
     this.vy = 0;
     this.dodgeTimer = 0;
     this.knockdownTimer = 0;
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.rightLeg.rotation.set(0, 0, 0);
+    this.leftLeg.rotation.set(0, 0, 0);
     this.mesh.visible = false;
+  }
+
+  /**
+   * Starts a smooth animated mounting/boarding transition for Cars (door swing + duck-in)
+   * and Motorcycles (leg swing high over saddle + suspension dip)!
+   */
+  startEnterVehicle(vehicle, onComplete = null) {
+    if (this.vehicleAnim || this.inVehicle || !vehicle || vehicle.exploded) return;
+    this.isAiming = false;
+    this.isCrouching = false;
+    this.dodgeTimer = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.vy = 0;
+    this.hitVehicleCooldown = 1.2;
+
+    const sideOff = vehicle.isMoto ? 0.72 : vehicle.halfW + 0.88;
+    const doorX = vehicle.x + Math.cos(vehicle.yaw) * sideOff;
+    const doorZ = vehicle.z - Math.sin(vehicle.yaw) * sideOff;
+    const seatOff = vehicle.isMoto ? 0 : vehicle.halfW * 0.25;
+    const seatX = vehicle.x + Math.cos(vehicle.yaw) * seatOff;
+    const seatZ = vehicle.z - Math.sin(vehicle.yaw) * seatOff;
+
+    this.vehicleAnim = {
+      mode: 'enter',
+      vehicle,
+      isMoto: !!vehicle.isMoto,
+      timer: 0,
+      duration: vehicle.isMoto ? 0.56 : 0.64,
+      startX: this.x,
+      startZ: this.z,
+      doorX,
+      doorZ,
+      seatX,
+      seatZ,
+      onComplete
+    };
+    this.mesh.visible = true;
+  }
+
+  /**
+   * Starts a smooth animated dismount/exit transition (door swing + step out, or moto leg-swing dismount)!
+   */
+  startExitVehicle(collisions) {
+    if (!this.inVehicle || this.vehicleAnim) return null;
+    const v = this.inVehicle;
+    v.driver = null;
+    this.inVehicle = null;
+    this.hitVehicleCooldown = 1.1;
+
+    const seatOff = v.isMoto ? 0 : v.halfW * 0.25;
+    const seatX = v.x + Math.cos(v.yaw) * seatOff;
+    const seatZ = v.z - Math.sin(v.yaw) * seatOff;
+
+    const exitOff = v.isMoto ? 0.96 : v.halfW + 1.18;
+    const rawEndX = v.x + Math.cos(v.yaw) * exitOff;
+    const rawEndZ = v.z - Math.sin(v.yaw) * exitOff;
+    const res = collisions.resolveCircle(rawEndX, rawEndZ, this.radius);
+
+    this.x = seatX;
+    this.z = seatZ;
+    this.y = 0.28;
+    this.vx = 0;
+    this.vz = 0;
+    this.vy = 0;
+    this.yaw = v.yaw;
+    this.mesh.visible = true;
+    this.mesh.position.set(this.x, this.y, this.z);
+    this.mesh.rotation.y = this.yaw;
+
+    if (!v.isMoto) v.setDoorOpen(1);
+    else v.bounceVel = 0.7;
+
+    this.vehicleAnim = {
+      mode: 'exit',
+      vehicle: v,
+      isMoto: !!v.isMoto,
+      timer: 0,
+      duration: v.isMoto ? 0.5 : 0.58,
+      seatX,
+      seatZ,
+      endX: res.x,
+      endZ: res.z
+    };
+    return v;
+  }
+
+  _updateVehicleTransition(dt) {
+    const anim = this.vehicleAnim;
+    if (!anim) return false;
+
+    anim.timer += dt;
+    const t = Math.min(1, anim.timer / anim.duration);
+    const v = anim.vehicle;
+
+    // Keep tracking vehicle world coords if it's still rolling slightly
+    const seatOff = anim.isMoto ? 0 : v.halfW * 0.25;
+    const curSeatX = v.x + Math.cos(v.yaw) * seatOff;
+    const curSeatZ = v.z - Math.sin(v.yaw) * seatOff;
+    const sideOff = anim.isMoto ? 0.84 : v.halfW + 1.05;
+    const curDoorX = v.x + Math.cos(v.yaw) * sideOff;
+    const curDoorZ = v.z - Math.sin(v.yaw) * sideOff;
+
+    if (anim.mode === 'enter') {
+      if (anim.isMoto) {
+        // Motorcycle Mount: approach saddle -> swing right leg HIGH over seat -> settle onto bike!
+        if (t < 0.32) {
+          const p = t / 0.32;
+          this.x = anim.startX + (curDoorX - anim.startX) * p;
+          this.z = anim.startZ + (curDoorZ - anim.startZ) * p;
+          this.yaw = v.yaw - Math.PI * 0.5;
+          this.leftArm.rotation.x = -0.9 * p;
+          this.rightArm.rotation.x = -0.6 * p;
+          this.leftLeg.rotation.x = Math.sin(p * Math.PI) * 0.35;
+          this.rightLeg.rotation.x = -Math.sin(p * Math.PI) * 0.35;
+        } else {
+          const p = (t - 0.32) / 0.68;
+          const arc = Math.sin(p * Math.PI);
+          this.x = curDoorX + (curSeatX - curDoorX) * p;
+          this.z = curDoorZ + (curSeatZ - curDoorZ) * p;
+          this.yaw = (v.yaw - Math.PI * 0.5) + (Math.PI * 0.5) * p;
+          this.bodyPivot.position.y = 0.08 + arc * 0.14 - p * 0.08;
+          // Distinct high leg-swing over the saddle!
+          this.rightLeg.rotation.z = -arc * 1.25;
+          this.rightLeg.rotation.x = -arc * 0.55 - p * 0.45;
+          this.rightKnee.rotation.x = arc * 0.85 + p * 0.7;
+          this.leftLeg.rotation.x = -p * 0.45;
+          this.leftKnee.rotation.x = p * 0.7;
+          this.leftArm.rotation.x = -1.05;
+          this.rightArm.rotation.x = -1.05;
+          this.upperBody.rotation.x = p * 0.24;
+        }
+      } else {
+        // Car Boarding: step to door -> open door -> duck & slide into seat -> close door!
+        if (t < 0.34) {
+          const p = t / 0.34;
+          v.setDoorOpen(Math.min(1, p * 1.35));
+          this.x = anim.startX + (curDoorX - anim.startX) * p;
+          this.z = anim.startZ + (curDoorZ - anim.startZ) * p;
+          this.yaw = v.yaw - Math.PI * 0.5;
+          this.rightArm.rotation.x = -1.1 * p;
+          this.leftLeg.rotation.x = Math.sin(p * Math.PI) * 0.32;
+          this.rightLeg.rotation.x = -Math.sin(p * Math.PI) * 0.32;
+        } else if (t < 0.84) {
+          const p = (t - 0.34) / 0.5;
+          v.setDoorOpen(1);
+          this.x = curDoorX + (curSeatX - curDoorX) * p;
+          this.z = curDoorZ + (curSeatZ - curDoorZ) * p;
+          this.yaw = (v.yaw - Math.PI * 0.5) + (Math.PI * 0.5) * p;
+          this.bodyPivot.position.y = -0.34 * p;
+          this.upperBody.rotation.x = 0.35 * Math.sin(p * Math.PI);
+          this.leftLeg.rotation.x = -0.85 * p;
+          this.rightLeg.rotation.x = -0.85 * p;
+          this.leftKnee.rotation.x = 1.05 * p;
+          this.rightKnee.rotation.x = 1.05 * p;
+          this.leftArm.rotation.x = -0.95 * p;
+          this.rightArm.rotation.x = -0.95 * p;
+        } else {
+          v.setDoorOpen(0);
+          this.x = curSeatX;
+          this.z = curSeatZ;
+          this.yaw = v.yaw;
+        }
+      }
+
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+
+      if (t >= 1) {
+        const cb = anim.onComplete;
+        v.bounceVel = anim.isMoto ? -0.95 : -0.7;
+        this.enterVehicle(v);
+        if (cb) cb(v);
+      }
+      return true;
+    }
+
+    // ==================== EXITING VEHICLE ====================
+    if (anim.isMoto) {
+      // Motorcycle Dismount: lift right leg back over saddle -> step onto asphalt!
+      const arc = Math.sin(t * Math.PI);
+      this.x = curSeatX + (anim.endX - curSeatX) * t;
+      this.z = curSeatZ + (anim.endZ - curSeatZ) * t;
+      this.yaw = v.yaw;
+      this.bodyPivot.position.y = arc * 0.14;
+      this.rightLeg.rotation.z = -arc * 1.2;
+      this.rightLeg.rotation.x = -0.45 * (1 - t) - arc * 0.4;
+      this.rightKnee.rotation.x = 0.7 * (1 - t) + arc * 0.6;
+      this.leftLeg.rotation.x = -0.45 * (1 - t);
+      this.leftKnee.rotation.x = 0.7 * (1 - t);
+      this.leftArm.rotation.x = -0.9 * (1 - t);
+      this.rightArm.rotation.x = -0.9 * (1 - t);
+      this.upperBody.rotation.x = 0.22 * (1 - t);
+    } else {
+      // Car Exit: door opens -> step out straightening upright -> close door!
+      if (t < 0.22) {
+        v.setDoorOpen(1);
+        this.x = curSeatX;
+        this.z = curSeatZ;
+        this.bodyPivot.position.y = -0.34;
+        this.leftLeg.rotation.x = -0.8;
+        this.rightLeg.rotation.x = -0.8;
+        this.leftKnee.rotation.x = 1.0;
+        this.rightKnee.rotation.x = 1.0;
+      } else if (t < 0.8) {
+        const p = (t - 0.22) / 0.58;
+        v.setDoorOpen(1);
+        this.x = curSeatX + (anim.endX - curSeatX) * p;
+        this.z = curSeatZ + (anim.endZ - curSeatZ) * p;
+        this.yaw = v.yaw + Math.sin(p * Math.PI) * 0.45;
+        this.bodyPivot.position.y = -0.34 * (1 - p);
+        this.upperBody.rotation.x = 0.28 * Math.sin(p * Math.PI);
+        this.leftLeg.rotation.x = -0.8 * (1 - p) + Math.sin(p * Math.PI) * 0.28;
+        this.rightLeg.rotation.x = -0.8 * (1 - p) - Math.sin(p * Math.PI) * 0.28;
+        this.leftKnee.rotation.x = 1.0 * (1 - p);
+        this.rightKnee.rotation.x = 1.0 * (1 - p);
+        this.leftArm.rotation.x = -0.6 * (1 - p);
+        this.rightArm.rotation.x = -0.6 * (1 - p);
+      } else {
+        v.setDoorOpen(0);
+        this.x = anim.endX;
+        this.z = anim.endZ;
+        this.yaw = v.yaw;
+        this.bodyPivot.position.y = 0;
+      }
+    }
+
+    this.mesh.position.set(this.x, this.y, this.z);
+    this.mesh.rotation.y = this.yaw;
+
+    if (t >= 1) {
+      v.setDoorOpen(0);
+      this.vehicleAnim = null;
+      this.bodyPivot.position.set(0, 0, 0);
+      this.bodyPivot.rotation.set(0, 0, 0);
+      this.upperBody.rotation.x = 0;
+      this.leftLeg.rotation.set(0, 0, 0);
+      this.rightLeg.rotation.set(0, 0, 0);
+      this.leftKnee.rotation.set(0, 0, 0);
+      this.rightKnee.rotation.set(0, 0, 0);
+      this.leftArm.rotation.set(0, 0, 0);
+      this.rightArm.rotation.set(0, 0, 0);
+    }
+    return true;
   }
 
   exitVehicle(collisions) {
@@ -519,10 +770,13 @@ export class Player {
     this.isAiming = false;
     this.isCrouching = false;
     this.isArrestedDown = false;
+    this.vehicleAnim = null;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
     this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
+    this.leftLeg.rotation.set(0, 0, 0);
+    this.rightLeg.rotation.set(0, 0, 0);
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
   }
@@ -575,6 +829,11 @@ export class Player {
     if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
 
     if (!this.alive) return;
+
+    if (this.vehicleAnim) {
+      this._updateVehicleTransition(dt);
+      return;
+    }
 
     if (this.inVehicle) {
       this.isAiming = false;

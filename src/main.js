@@ -405,11 +405,13 @@ class Game {
     const signalState = this.city.getSignalAxisState();
     const isArrestAnim = !!this.police.arrestSequence;
 
-    // 2. Enter Shop/Property Door OR Enter/Exit Vehicle (F or E)
-    const nearbyVehicle = player.inVehicle || isArrestAnim ? null : this._findClosestEnterableVehicle();
-    if (!isArrestAnim && (input.wasPressed('KeyF') || input.wasPressed('KeyE'))) {
+    // 2. Enter Shop/Property Door OR Animated Enter/Exit Vehicle (F or E)
+    const nearbyVehicle =
+      player.inVehicle || player.vehicleAnim || isArrestAnim ? null : this._findClosestEnterableVehicle();
+    if (!isArrestAnim && !player.vehicleAnim && (input.wasPressed('KeyF') || input.wasPressed('KeyE'))) {
       if (player.inVehicle) {
-        player.exitVehicle(this.collisions);
+        player.startExitVehicle(this.collisions);
+        this.audio.playBeep(320, 0.06);
       } else if (this.interiors.tryInteractDoor(player)) {
         input.endFrame();
         return;
@@ -420,9 +422,10 @@ class Game {
         } else if (wasPoliceOrTraffic && this.police.isAnyPoliceNear(player.x, player.z, 45)) {
           this.police.addCrime(1);
         }
-        player.enterVehicle(nearbyVehicle);
         this.audio.playBeep(420, 0.08);
-        this.hud.showRadioBanner(this.audio.getCurrentStation());
+        player.startEnterVehicle(nearbyVehicle, () => {
+          this.hud.showRadioBanner(this.audio.getCurrentStation());
+        });
       }
     }
 
@@ -442,18 +445,19 @@ class Game {
       this.activities.handleGarageKeys(input, player);
     }
 
-    // 4. Player Reload (R on foot) & Shooting (Left Click, with Right-Click ADS & Ctrl Crouch bonuses!)
+    // 4. Live Crosshair Target Scan, Reload (R on foot) & Shooting (Left Click + Right-Click ADS + Ctrl Crouch)
     const allActors = [
       ...this.npcManager.getAllLivingNPCs(),
       ...this.police.getLivingOfficers()
     ];
-    if (!isArrestAnim && !player.inVehicle && player.alive) {
+    if (!isArrestAnim && !player.inVehicle && !player.vehicleAnim && player.alive) {
+      this.weapons.updateAimTarget(this.engine.camera, this.collisions, allActors, this.vehicles);
       if (input.wasPressed('KeyR')) {
         this.weapons.startReload(player, this.audio);
       }
       const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
       if (wantsShoot) {
-        const fired = this.weapons.firePlayer(
+        const fireResult = this.weapons.firePlayer(
           player,
           this.engine.camera,
           this.collisions,
@@ -482,9 +486,10 @@ class Game {
             return null;
           }
         );
-        if (fired) {
+        if (fireResult && fireResult.fired) {
           const shakeAmt = this.weapons.current.id === 'shotgun' ? 0.34 : this.weapons.current.id === 'fal' ? 0.24 : 0.14;
           this.engine.addScreenShake(shakeAmt, 0.08);
+          this.engine.addRecoilKick(fireResult.recoilPitch || 0.02);
           const mPos = player.getMuzzleWorldPos();
           this.engine.triggerFlashLight(mPos.x, mPos.y, mPos.z, 0xffc864, 6.5, 0.07);
         }

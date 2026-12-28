@@ -111,6 +111,14 @@ export class WeaponSystem {
     this.hitmarkerKill = false;
     this.hitmarkerCrit = false;
 
+    // Live center-screen target scanner (zero per-frame heap allocation!)
+    this.aimTargetType = 'none'; // 'none' | 'enemy' | 'civ' | 'vehicle'
+    this._scanCamPos = new THREE.Vector3();
+    this._scanCamDir = new THREE.Vector3();
+    this._fireCamPos = new THREE.Vector3();
+    this._fireBaseDir = new THREE.Vector3();
+    this._fireRayDir = new THREE.Vector3();
+
     this.effects = [];
     this.projectiles = [];
     this.fireZones = [];
@@ -189,8 +197,72 @@ export class WeaponSystem {
     return true;
   }
 
+  /**
+   * Scans exact screen center every frame on foot so the tactical crosshair highlights red
+   * whenever locked onto a hostile, police officer, or vehicle!
+   */
+  updateAimTarget(camera, collisions, targetActors, vehicles) {
+    this._scanCamPos.copy(camera.position);
+    camera.getWorldDirection(this._scanCamDir);
+    const range = this.current.range;
+    const staticHit = collisions.raycastStatic(
+      this._scanCamPos.x, this._scanCamPos.y, this._scanCamPos.z,
+      this._scanCamDir.x, this._scanCamDir.y, this._scanCamDir.z,
+      range
+    );
+    let bestDist = staticHit ? staticHit.distance : range;
+    let found = 'none';
+
+    if (targetActors) {
+      for (let i = 0; i < targetActors.length; i++) {
+        const a = targetActors[i];
+        if (!a.alive) continue;
+        const t = this._rayHumanoid(this._scanCamPos, this._scanCamDir, a);
+        if (t !== null && t.dist > 0.8 && t.dist < bestDist) {
+          bestDist = t.dist;
+          found = a.isHostile || a.isPoliceOfficer ? 'enemy' : 'civ';
+        }
+      }
+    }
+    if (vehicles) {
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        if (v.exploded) continue;
+        const t = this._raySphere(this._scanCamPos, this._scanCamDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.92);
+        if (t !== null && t > 1.2 && t < bestDist) {
+          bestDist = t;
+          found = 'vehicle';
+        }
+      }
+    }
+    this.aimTargetType = found;
+  }
+
+  /**
+   * Exact multi-sphere humanoid hitbox (head + upper torso + lower torso) so shots hit reliably
+   * whether aiming horizontally, steeply upward, or downward!
+   */
+  _rayHumanoid(origin, dir, actor) {
+    const tHead = this._raySphere(origin, dir, actor.x, actor.y + 1.66, actor.z, 0.34);
+    const tChest = this._raySphere(origin, dir, actor.x, actor.y + 1.18, actor.z, 0.56);
+    const tLower = this._raySphere(origin, dir, actor.x, actor.y + 0.62, actor.z, 0.52);
+
+    let best = null;
+    if (tHead !== null) best = { dist: tHead, isHeadshot: true };
+    if (tChest !== null && (!best || tChest < best.dist)) best = { dist: tChest, isHeadshot: false };
+    if (tLower !== null && (!best || tLower < best.dist)) best = { dist: tLower, isHeadshot: false };
+    return best;
+  }
+
   firePlayer(player, camera, collisions, targetActors, vehicles, audio, isAds, isCrouching, onHitCallback) {
-    if (this.cooldown > 0 || this.reloading || player.inVehicle || !player.alive || player.knockdownTimer > 0) {
+    if (
+      this.cooldown > 0 ||
+      this.reloading ||
+      player.inVehicle ||
+      player.vehicleAnim ||
+      !player.alive ||
+      player.knockdownTimer > 0
+    ) {
       return false;
     }
 
@@ -202,17 +274,17 @@ export class WeaponSystem {
 
     this.ammo[wId]--;
     this.cooldown = this.current.cooldown;
-    player.aimTimer = 0.78;
+    player.aimTimer = 0.85;
 
-    const baseDir = new THREE.Vector3();
-    camera.getWorldDirection(baseDir);
-    player.yaw = Math.atan2(baseDir.x, baseDir.z);
+    this._fireCamPos.copy(camera.position);
+    camera.getWorldDirection(this._fireBaseDir);
+    player.yaw = Math.atan2(this._fireBaseDir.x, this._fireBaseDir.z);
 
     // Throwable Molotov Cocktail!
     if (this.current.isThrowable) {
       player.recoilKick = 0.7;
       const startPos = player.getMuzzleWorldPos();
-      const throwSpeed = isAds ? 24 : 20;
+      const throwSpeed = isAds ? 25 : 21;
       const projMesh = new THREE.Mesh(MOLOTOV_PROJ_GEO, MOLOTOV_PROJ_MAT);
       projMesh.position.copy(startPos);
       this.scene.add(projMesh);
@@ -221,33 +293,34 @@ export class WeaponSystem {
         x: startPos.x,
         y: startPos.y,
         z: startPos.z,
-        vx: baseDir.x * throwSpeed,
-        vy: Math.max(3.5, baseDir.y * throwSpeed + 6.5),
-        vz: baseDir.z * throwSpeed,
+        vx: this._fireBaseDir.x * throwSpeed,
+        vy: Math.max(3.2, this._fireBaseDir.y * throwSpeed + 6.2),
+        vz: this._fireBaseDir.z * throwSpeed,
         life: 3.5,
         onHitCallback
       });
       if (audio) audio.playBeep(260, 0.08);
       if (this.ammo[wId] <= 0) this.startReload(player, audio);
-      return true;
+      return { fired: true, recoilPitch: 0.015 };
     }
 
     player.recoilKick = wId === 'shotgun' ? 1.0 : wId === 'fal' ? 0.85 : wId === 'pistol' ? 0.6 : 0.34;
     this.crosshairBloom = Math.min(
       1.0,
-      this.crosshairBloom + (wId === 'shotgun' ? 0.65 : wId === 'fal' ? 0.42 : wId === 'smg' ? 0.2 : 0.3)
+      this.crosshairBloom + (wId === 'shotgun' ? 0.72 : wId === 'fal' ? 0.44 : wId === 'smg' ? 0.22 : 0.32)
     );
 
-    const camPos = camera.position.clone();
     const muzzlePos = player.getMuzzleWorldPos();
     const range = this.current.range;
     const pelletCount = this.current.pellets || 1;
     let spread = isAds ? this.current.adsSpread : this.current.spread;
-    if (isCrouching) spread *= 0.65;
+    if (isCrouching) spread *= 0.62;
+    if (!player.isMoving) spread *= 0.82;
 
     this.muzzleFlash.position.copy(muzzlePos);
+    this.muzzleFlash.scale.setScalar(0.85 + Math.random() * 0.45);
     this.muzzleFlash.visible = true;
-    this.muzzleFlashTimer = 0.06;
+    this.muzzleFlashTimer = 0.055;
 
     this._spawnCasing(muzzlePos, player.yaw, wId === 'shotgun');
 
@@ -256,15 +329,15 @@ export class WeaponSystem {
     let anyCrit = false;
 
     for (let p = 0; p < pelletCount; p++) {
-      const camDir = baseDir.clone();
-      camDir.x += (Math.random() - 0.5) * spread;
-      camDir.y += (Math.random() - 0.5) * spread;
-      camDir.z += (Math.random() - 0.5) * spread;
-      camDir.normalize();
+      this._fireRayDir.copy(this._fireBaseDir);
+      this._fireRayDir.x += (Math.random() - 0.5) * spread;
+      this._fireRayDir.y += (Math.random() - 0.5) * spread;
+      this._fireRayDir.z += (Math.random() - 0.5) * spread;
+      this._fireRayDir.normalize();
 
       const staticHit = collisions.raycastStatic(
-        camPos.x, camPos.y, camPos.z,
-        camDir.x, camDir.y, camDir.z,
+        this._fireCamPos.x, this._fireCamPos.y, this._fireCamPos.z,
+        this._fireRayDir.x, this._fireRayDir.y, this._fireRayDir.z,
         range
       );
       let bestDist = staticHit ? staticHit.distance : range;
@@ -273,42 +346,31 @@ export class WeaponSystem {
       let isHeadshot = false;
       let hitPoint = staticHit
         ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
-        : camPos.clone().addScaledVector(camDir, range);
+        : this._fireCamPos.clone().addScaledVector(this._fireRayDir, range);
 
       for (let i = 0; i < targetActors.length; i++) {
         const actor = targetActors[i];
         if (!actor.alive) continue;
-        // Check crisp headshot sphere first!
-        const tHead = this._raySphere(camPos, camDir, actor.x, actor.y + 1.66, actor.z, 0.36);
-        if (tHead !== null && tHead > 1.0 && tHead < bestDist) {
-          bestDist = tHead;
+        const h = this._rayHumanoid(this._fireCamPos, this._fireRayDir, actor);
+        if (h !== null && h.dist > 0.8 && h.dist < bestDist) {
+          bestDist = h.dist;
           hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
           hitTarget = actor;
-          isHeadshot = true;
-          hitPoint = camPos.clone().addScaledVector(camDir, tHead);
-          continue;
-        }
-        // Body capsule sphere
-        const t = this._raySphere(camPos, camDir, actor.x, actor.y + 1.05, actor.z, 0.96);
-        if (t !== null && t > 1.0 && t < bestDist) {
-          bestDist = t;
-          hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
-          hitTarget = actor;
-          isHeadshot = false;
-          hitPoint = camPos.clone().addScaledVector(camDir, t);
+          isHeadshot = h.isHeadshot;
+          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, h.dist);
         }
       }
 
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
         if (v.exploded) continue;
-        const t = this._raySphere(camPos, camDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
-        if (t !== null && t > 1.5 && t < bestDist) {
+        const t = this._raySphere(this._fireCamPos, this._fireRayDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
+        if (t !== null && t > 1.2 && t < bestDist) {
           bestDist = t;
           hitType = 'vehicle';
           hitTarget = v;
           isHeadshot = false;
-          hitPoint = camPos.clone().addScaledVector(camDir, t);
+          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, t);
         }
       }
 
@@ -350,7 +412,11 @@ export class WeaponSystem {
       this.startReload(player, audio);
     }
 
-    return true;
+    const recoilPitch =
+      (wId === 'shotgun' ? 0.055 : wId === 'fal' ? 0.036 : wId === 'pistol' ? 0.022 : 0.014) *
+      (isAds ? 0.72 : 1.0) *
+      (isCrouching ? 0.72 : 1.0);
+    return { fired: true, recoilPitch };
   }
 
   _detonateMolotov(x, z, actors, vehicles, audio, onHitCallback) {

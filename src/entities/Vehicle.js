@@ -445,6 +445,9 @@ export class Vehicle {
     this.dentPatches = [];
     this.driverMesh = null;
     this.driverTorso = null;
+    this.driverDoorPivot = null;
+    this.doorOpenAmount = 0;
+    this.doorOpenTarget = 0;
     this.motoHandlebar = null;
 
     this.sirenPointLight = null;
@@ -794,6 +797,26 @@ export class Vehicle {
 
     // Visible seated driver inside the left (Argentine driver side = +X in +Z forward space) seat!
     g.add(this._buildSeatedDriver(cabW * 0.23, baseY - 0.12, seatZ + 0.06, false));
+
+    // Hinged swinging 3D Driver's Door on +X side so player visibly opens/closes it when entering/exiting!
+    const doorLen = Math.min(1.18, (cabFrontZ - cabRearZ) * 0.48);
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(w * 0.5 + 0.015, baseY - 0.24, cabFrontZ - 0.1);
+    const doorSkin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.54, doorLen), this.bodyMat);
+    doorSkin.position.set(0, 0, -doorLen * 0.5);
+    const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(0.03, sideH * 0.84, doorLen * 0.88), CLEAR_GLASS_MAT);
+    doorGlass.position.set(-0.02, 0.27 + sideH * 0.42, -doorLen * 0.52);
+    const doorTopFrame = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, doorLen * 0.88), roofMat);
+    doorTopFrame.position.set(-0.02, 0.27 + sideH * 0.84, -doorLen * 0.52);
+    const doorHandle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.04, 0.16), CHROME_MAT);
+    doorHandle.position.set(0.035, 0.14, -doorLen * 0.78);
+    doorPivot.add(doorSkin, doorGlass, doorTopFrame, doorHandle);
+    g.add(doorPivot);
+    this.driverDoorPivot = doorPivot;
+  }
+
+  setDoorOpen(amount) {
+    this.doorOpenTarget = Math.max(0, Math.min(1, amount));
   }
 
   _addDeformableHoodAndDents(g, w, hoodY, frontZ, hoodLen) {
@@ -1350,6 +1373,15 @@ export class Vehicle {
             ? DRIVER_COP_MAT
             : DRIVER_CIV_MAT;
       }
+    }
+
+    // Update swinging driver's door animation (auto-closes if car drives off!)
+    if (this.driverDoorPivot) {
+      if (Math.abs(this.speed) > 3.5 && this.doorOpenTarget > 0) {
+        this.doorOpenTarget = 0;
+      }
+      this.doorOpenAmount += (this.doorOpenTarget - this.doorOpenAmount) * Math.min(1, dt * 11);
+      this.driverDoorPivot.rotation.y = this.doorOpenAmount * 1.08;
     }
 
     const fwdX = Math.sin(this.yaw);

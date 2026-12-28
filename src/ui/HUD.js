@@ -118,7 +118,14 @@ export class HUD {
       </div>
 
       <div class="hud-crosshair" id="hud-crosshair">
+        <span class="ch-dot"></span>
+        <span class="ch-prong ch-top"></span>
+        <span class="ch-prong ch-bottom"></span>
+        <span class="ch-prong ch-left"></span>
+        <span class="ch-prong ch-right"></span>
+        <span class="ch-ring"></span>
         <div class="ch-hitmarker" id="hud-hitmarker"></div>
+        <div class="ch-reload-track" id="hud-ch-reload"><div class="ch-reload-fill" id="hud-ch-reload-fill"></div></div>
       </div>
       <div class="hud-arrest-bar" id="hud-arrest-bar">
         <div class="hud-arrest-label">¡ALTO! POLICÍA — ARRESTANDO...</div>
@@ -161,6 +168,8 @@ export class HUD {
     this.elVehNitro = this.wrapper.querySelector('#hud-veh-nitro');
     this.elCrosshair = this.wrapper.querySelector('#hud-crosshair');
     this.elHitmarker = this.wrapper.querySelector('#hud-hitmarker');
+    this.elChReload = this.wrapper.querySelector('#hud-ch-reload');
+    this.elChReloadFill = this.wrapper.querySelector('#hud-ch-reload-fill');
     this.elArrestBar = this.wrapper.querySelector('#hud-arrest-bar');
     this.elArrestFill = this.wrapper.querySelector('#hud-arrest-fill');
     this.elInteract = this.wrapper.querySelector('#hud-interact');
@@ -326,16 +335,31 @@ export class HUD {
       : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [1-5]`;
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
 
-    const showReticle = !player.inVehicle && player.alive && !interiors.isIndoors() && !police.arrestSequence;
+    const showReticle = !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !police.arrestSequence;
     this.elCrosshair.classList.toggle('visible', showReticle);
     if (showReticle) {
-      const spreadScale = (player.isAiming ? 0.72 : 1.0) + weapon.crosshairBloom * 0.65;
-      this.elCrosshair.style.transform = `translate(-50%, -50%) scale(${spreadScale.toFixed(2)})`;
+      const wId = weapon.current.id;
+      const baseGap = wId === 'shotgun' ? 15 : wId === 'smg' ? 10 : wId === 'fal' ? 7 : 8;
+      const moveAdd = player.isMoving ? (player.isSprinting ? 7 : 3.5) : 0;
+      const crouchSub = player.isCrouching ? -2.5 : 0;
+      const adsMult = player.isAiming ? 0.56 : 1.0;
+      const gapPx = Math.max(3, (baseGap + moveAdd + crouchSub + weapon.crosshairBloom * 14) * adsMult);
+
+      this.elCrosshair.style.setProperty('--ch-gap', `${gapPx.toFixed(1)}px`);
       this.elCrosshair.classList.toggle('ads', !!player.isAiming);
+      this.elCrosshair.classList.toggle('shotgun', wId === 'shotgun');
+      this.elCrosshair.classList.toggle('throwable', wId === 'molotov');
+      this.elCrosshair.classList.toggle('target-enemy', weapon.aimTargetType === 'enemy');
+
       const hitVis = weapon.hitmarkerTimer > 0;
       this.elHitmarker.classList.toggle('visible', hitVis);
       this.elHitmarker.classList.toggle('kill', hitVis && weapon.hitmarkerKill);
       this.elHitmarker.classList.toggle('crit', hitVis && weapon.hitmarkerCrit && !weapon.hitmarkerKill);
+
+      this.elChReload.classList.toggle('visible', weapon.reloading);
+      if (weapon.reloading) {
+        this.elChReloadFill.style.width = `${Math.round(weapon.getReloadProgress() * 100)}%`;
+      }
     }
 
     // On-foot police arrest progress warning bar + cuffing animation banner
