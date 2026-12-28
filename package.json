@@ -1,0 +1,18 @@
+{
+  "name": "baires-sin-ley",
+  "version": "1.0.0",
+  "description": "BAIRES: SIN LEY - Juego 3D de mundo abierto estilo GTA III ambientado en Buenos Aires (2001)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host --port 4173"
+  },
+  "dependencies": {
+    "simplex-noise": "^4.0.3",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

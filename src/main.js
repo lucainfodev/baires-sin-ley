@@ -1,0 +1,366 @@
+import './style.css';
+import { Engine } from './core/Engine.js';
+import { InputManager } from './core/InputManager.js';
+import { AudioManager } from './core/AudioManager.js';
+import { TextureGenerator } from './world/TextureGenerator.js';
+import { CollisionSystem } from './world/CollisionSystem.js';
+import { CityBuilder, LANDMARKS } from './world/CityBuilder.js';
+import { Player } from './entities/Player.js';
+import { Vehicle } from './entities/Vehicle.js';
+import { NPCManager } from './entities/NPC.js';
+import { TrafficManager } from './entities/TrafficManager.js';
+import { PoliceAI } from './entities/PoliceAI.js';
+import { WeaponSystem } from './gameplay/WeaponSystem.js';
+import { MissionManager } from './gameplay/MissionManager.js';
+import { HUD } from './ui/HUD.js';
+import { Menu } from './ui/Menu.js';
+
+/**
+ * BAIRES: SIN LEY — Main Entrypoint & Fixed-Clamped DeltaTime Game Loop.
+ */
+class Game {
+  constructor() {
+    this.container = document.getElementById('game-container');
+    this.uiRoot = document.getElementById('ui-root');
+
+    this.state = 'menu'; // 'menu' | 'playing' | 'ended'
+    this.elapsed = 0;
+    this.lastTime = performance.now();
+
+    // 1. Core & World
+    this.engine = new Engine(this.container);
+    this.input = new InputManager(this.engine.renderer.domElement);
+    this.audio = new AudioManager();
+
+    this.texGen = new TextureGenerator();
+    this.collisions = new CollisionSystem();
+    this.city = new CityBuilder(this.engine.scene, this.texGen, this.collisions);
+    this.minimapData = this.city.build();
+
+    // 2. Entities & Gameplay Systems
+    this.vehicles = [];
+    this.player = new Player(this.engine.scene);
+    this.npcManager = new NPCManager(this.engine.scene);
+    this.traffic = new TrafficManager(this.engine.scene, this.vehicles);
+    this.police = new PoliceAI(this.engine.scene, this.vehicles);
+    this.weapons = new WeaponSystem(this.engine.scene);
+
+    // 3. UI
+    this.hud = new HUD(this.uiRoot, this.minimapData);
+    this.missions = new MissionManager(
+      this.engine.scene,
+      this.audio,
+      this.hud,
+      this.police,
+      this.npcManager,
+      this.vehicles
+    );
+    this.menu = new Menu(
+      this.uiRoot,
+      () => this.startGame(),
+      () => this.restartAfterEnd()
+    );
+
+    // Populate initial city atmosphere for the live Menu background
+    this._spawnGarageFleet();
+    this.traffic.spawnInitialTraffic();
+    this.npcManager.spawnInitialCivilians();
+
+    // Start render loop
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+  }
+
+  /**
+   * Spawns iconic Argentine vehicles around Taller El Ruso & key districts so the player
+   * always has immediate access to Taxi, Sedán, Camioneta, Deportivo, and Patrullero.
+   */
+  _spawnGarageFleet() {
+    const gx = LANDMARKS.GARAGE.x;
+    const gz = LANDMARKS.GARAGE.z;
+
+    const presets = [
+      // Right outside Taller El Ruso for Mission 1 & quick test drive
+      { type: 'taxi', x: gx - 8, z: gz + 20, yaw: Math.PI / 2 },
+      { type: 'sedan', x: gx + 9, z: gz + 20, yaw: -Math.PI / 2 },
+      { type: 'pickup', x: gx - 12, z: gz + 8, yaw: 0 },
+      // Parked Deportivo near Plaza Porteña & Patrullero near Centro
+      { type: 'sport', x: -116, z: -80, yaw: Math.PI / 2, color: 0x1c54b8 },
+      { type: 'police', x: -64, z: 0, yaw: Math.PI / 2 },
+      { type: 'pickup', x: 244, z: 62, yaw: Math.PI }
+    ];
+
+    for (const p of presets) {
+      const v = new Vehicle(this.engine.scene, p.type, p.x, p.z, p.yaw, p.color);
+      this.vehicles.push(v);
+    }
+  }
+
+  startGame() {
+    this.audio.unlock();
+    this.state = 'playing';
+    this.input.setEnabled(true);
+    this.hud.setVisible(true);
+    this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
+    this.engine.camYaw = 0;
+    this.missions.startCampaign();
+  }
+
+  restartAfterEnd() {
+    this.audio.unlock();
+    this.state = 'playing';
+    this.input.setEnabled(true);
+    this.hud.setVisible(true);
+
+    // Respawn player at Taller El Ruso keeping campaign progress on current mission
+    this.police.reset();
+    this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
+
+    // Ensure a fresh Taxi is always parked near the garage on respawn
+    const hasNearbyTaxi = this.vehicles.some(
+      (v) => !v.exploded && Math.hypot(v.x - LANDMARKS.GARAGE.x, v.z - (LANDMARKS.GARAGE.z + 20)) < 24
+    );
+    if (!hasNearbyTaxi) {
+      this.vehicles.push(
+        new Vehicle(this.engine.scene, 'taxi', LANDMARKS.GARAGE.x - 8, LANDMARKS.GARAGE.z + 20, Math.PI / 2)
+      );
+    }
+
+    this.missions.prepareCurrentMissionStart();
+  }
+
+  _triggerEnd(type) {
+    if (this.state !== 'playing') return;
+    this.state = 'ended';
+    this.input.setEnabled(false);
+    this.hud.setVisible(false);
+    this.audio.updateContinuous(0.016, false, 0, false, false);
+    this.audio.playMissionFail();
+    this.menu.showEnd(type, this.player.money, this.missions.missionsCompleted);
+  }
+
+  _findClosestEnterableVehicle() {
+    let best = null;
+    let bestDist = 4.6;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.exploded) continue;
+      const d = Math.hypot(v.x - this.player.x, v.z - this.player.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  _handleVehicleCrash(vehicle, eventType, impactSpeed = 0) {
+    if (eventType === 'explode') {
+      this.audio.playExplosion();
+      this.engine.addScreenShake(1.4, 0.7);
+      this.engine.triggerFlashLight(vehicle.x, 3.0, vehicle.z, 0xff7b24, 16.0, 0.45);
+      this.npcManager.alertPanic(vehicle.x, vehicle.z, 55);
+      // If player is inside or standing right next to exploding vehicle, deal fatal/heavy damage
+      const dist = Math.hypot(this.player.x - vehicle.x, this.player.z - vehicle.z);
+      if (this.player.inVehicle === vehicle) {
+        this.player.exitVehicle(this.collisions);
+        this.player.takeDamage(200);
+      } else if (dist < 8) {
+        this.player.takeDamage(90);
+      }
+    } else if (eventType === 'impact' && vehicle === this.player.inVehicle) {
+      this.audio.playImpact(impactSpeed);
+      if (impactSpeed > 14) {
+        this.engine.addScreenShake(0.45, 0.22);
+      }
+    }
+  }
+
+  _updatePlaying(dt) {
+    const player = this.player;
+    const input = this.input;
+
+    // 1. Weapon switching (1 = Pistola 9mm, 2 = Subfusil FMK-3)
+    if (input.wasPressed('Digit1')) this.weapons.switchWeapon('pistol', player);
+    if (input.wasPressed('Digit2')) this.weapons.switchWeapon('smg', player);
+
+    // 2. Enter / Exit Vehicle (F or E)
+    const nearbyVehicle = player.inVehicle ? null : this._findClosestEnterableVehicle();
+    if (input.wasPressed('KeyF') || input.wasPressed('KeyE')) {
+      if (player.inVehicle) {
+        player.exitVehicle(this.collisions);
+      } else if (nearbyVehicle) {
+        // Stealing a police car or hijacking near cops raises Wanted Stars!
+        const wasPoliceOrTraffic = nearbyVehicle.isPolice || nearbyVehicle.isTraffic;
+        if (nearbyVehicle.isPolice) {
+          this.police.addCrime(2);
+        } else if (wasPoliceOrTraffic && this.police.isAnyPoliceNear(player.x, player.z, 45)) {
+          this.police.addCrime(1);
+        }
+        player.enterVehicle(nearbyVehicle);
+        this.audio.playBeep(420, 0.08);
+      }
+    }
+
+    // 3. Player Shooting (on foot, Left Click)
+    if (!player.inVehicle && player.alive) {
+      const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
+      if (wantsShoot) {
+        const allNpcs = this.npcManager.getAllLivingNPCs();
+        const fired = this.weapons.firePlayer(
+          player,
+          this.engine.camera,
+          this.collisions,
+          allNpcs,
+          this.vehicles,
+          this.audio,
+          (hitType, target, _pt, dmg) => {
+            this.npcManager.alertPanic(player.x, player.z, 42);
+            if (hitType === 'npc' && target) {
+              const killed = target.takeDamage(dmg);
+              if (!target.isHostile && killed) {
+                this.police.addCrime(1);
+              }
+            } else if (hitType === 'vehicle' && target) {
+              target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'));
+              if (target.isPolice) this.police.addCrime(1);
+            } else if (this.police.isAnyPoliceNear(player.x, player.z, 48)) {
+              this.police.addCrime(1);
+            }
+          }
+        );
+        if (fired) {
+          this.engine.addScreenShake(0.14, 0.07);
+          const mPos = player.getMuzzleWorldPos();
+          this.engine.triggerFlashLight(mPos.x, mPos.y, mPos.z, 0xffc864, 6.5, 0.07);
+        }
+      }
+    }
+
+    // 4. Update Player & Active Driven Vehicle
+    if (player.inVehicle && !player.inVehicle.exploded) {
+      let throttle = 0;
+      let steer = 0;
+      if (input.isDown('KeyW') || input.isDown('ArrowUp')) throttle += 1;
+      if (input.isDown('KeyS') || input.isDown('ArrowDown')) throttle -= 1;
+      if (input.isDown('KeyD') || input.isDown('ArrowRight')) steer += 1;
+      if (input.isDown('KeyA') || input.isDown('ArrowLeft')) steer -= 1;
+      const handbrake = input.isDown('Space');
+
+      player.inVehicle.updatePhysics(
+        dt,
+        { throttle, steer, handbrake },
+        this.collisions,
+        (v, evt, spd) => this._handleVehicleCrash(v, evt, spd)
+      );
+    }
+
+    // Update parked/idle vehicles' FX & rolling friction
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v === player.inVehicle || v.isTraffic) continue;
+      if (this.police.units.some((u) => u.vehicle === v)) continue;
+      v.updatePhysics(
+        dt,
+        { throttle: 0, steer: 0, handbrake: Math.abs(v.speed) < 1.5 },
+        this.collisions,
+        (veh, evt, spd) => this._handleVehicleCrash(veh, evt, spd)
+      );
+    }
+
+    // 5. Traffic & Police AI
+    this.traffic.update(dt, player, this.collisions);
+    const policeStatus = this.police.update(dt, player, this.collisions, (v, evt, spd) =>
+      this._handleVehicleCrash(v, evt, spd)
+    );
+
+    // 6. Vehicle-vs-Vehicle elastic collisions
+    for (let i = 0; i < this.vehicles.length; i++) {
+      for (let j = i + 1; j < this.vehicles.length; j++) {
+        Vehicle.resolveVehiclePair(this.vehicles[i], this.vehicles[j], (v, evt, spd) =>
+          this._handleVehicleCrash(v, evt, spd)
+        );
+      }
+    }
+
+    // 7. Update Player on-foot physics & sync position
+    player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles);
+
+    // 8. NPCs & Hostiles
+    this.npcManager.update(
+      dt,
+      player,
+      this.collisions,
+      this.vehicles,
+      (hostile, targetPlayer) => {
+        this.weapons.fireHostile(hostile, targetPlayer, this.audio);
+      },
+      (victim, vehicle) => {
+        if (vehicle === player.inVehicle && !victim.isHostile) {
+          this.police.addCrime(1);
+          this.npcManager.alertPanic(victim.x, victim.z, 35);
+          this.audio.playImpact(10);
+        }
+      }
+    );
+
+    // 9. Weapons FX & Missions State Machine
+    this.weapons.update(dt);
+    this.missions.update(dt, player);
+
+    // 10. Camera, Dynamic Shadows/Headlights, City FX, Audio & HUD
+    const camTarget = player.inVehicle || player;
+    this.engine.updateDynamicLights(dt, player);
+    this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions);
+    this.city.update(dt, camTarget.x, camTarget.z);
+
+    this.audio.updateContinuous(
+      dt,
+      !!player.inVehicle,
+      player.inVehicle ? player.inVehicle.speed : 0,
+      player.inVehicle ? player.inVehicle.isDrifting : false,
+      policeStatus.sirensAudible
+    );
+
+    this.hud.update(dt, {
+      player,
+      weapon: this.weapons,
+      police: this.police,
+      missionManager: this.missions,
+      vehicles: this.vehicles,
+      npcManager: this.npcManager,
+      nearbyVehicle
+    });
+
+    // 11. Check Wasted ("BAJADO") or Busted ("EN CANA")
+    if (!player.alive) {
+      this._triggerEnd('wasted');
+    } else if (policeStatus.busted) {
+      this._triggerEnd('busted');
+    }
+
+    input.endFrame();
+  }
+
+  _loop(now) {
+    requestAnimationFrame(this._loop);
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    this.elapsed += dt;
+
+    if (this.state === 'playing') {
+      this._updatePlaying(dt);
+    } else {
+      // Live Buenos Aires noir skyline & traffic moving behind the menu!
+      this.engine.updateMenuCamera(this.elapsed);
+      this.city.update(dt, 0, 0);
+      this.traffic.update(dt, this.player, this.collisions);
+    }
+
+    this.engine.render();
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  new Game();
+});
