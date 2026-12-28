@@ -744,7 +744,7 @@ export class PoliceAI {
 
     for (let i = this.units.length - 1; i >= 0; i--) {
       const u = this.units[i];
-      if (u.vehicle.driver === player || u.vehicle.exploded) {
+      if (u.vehicle.driver === player || u.vehicle.exploded || u.vehicle.beingJacked) {
         u.vehicle.sirenActive = false;
         this.units.splice(i, 1);
       }

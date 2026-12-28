@@ -443,6 +443,8 @@ export class Player {
     this.vehicleAnim = null;
     this.inVehicle = vehicle;
     vehicle.driver = this;
+    vehicle.beingJacked = false;
+    vehicle.riderEjected = false;
     vehicle.setDoorOpen(0);
     if (vehicle.isMoto) vehicle.standMotoUp();
     this.vx = 0;
@@ -459,9 +461,10 @@ export class Player {
 
   /**
    * Starts a smooth animated mounting/boarding transition for Cars (door swing + duck-in)
-   * and Motorcycles (leg swing high over saddle + suspension dip)!
+   * and Motorcycles (leg swing high over saddle + suspension dip) — INCLUDING full GTA-style
+   * carjack & bike-jack animations when pulling an NPC driver out onto the asphalt!
    */
-  startEnterVehicle(vehicle, onComplete = null) {
+  startEnterVehicle(vehicle, onComplete = null, jackOptions = null) {
     if (this.vehicleAnim || this.inVehicle || !vehicle || vehicle.exploded) return;
     if (vehicle.isMoto) vehicle.standMotoUp();
     this.isAiming = false;
@@ -470,9 +473,18 @@ export class Player {
     this.vx = 0;
     this.vz = 0;
     this.vy = 0;
-    this.hitVehicleCooldown = 1.2;
+    this.hitVehicleCooldown = 1.6;
 
-    const sideOff = vehicle.isMoto ? 0.72 : vehicle.halfW + 0.88;
+    const hasNpcDriver = !!(jackOptions && jackOptions.hasNpcDriver);
+    if (hasNpcDriver) {
+      vehicle.beingJacked = true;
+      vehicle.isTraffic = false;
+      vehicle.vx *= 0.1;
+      vehicle.vz *= 0.1;
+      vehicle.speed *= 0.1;
+    }
+
+    const sideOff = vehicle.isMoto ? 0.78 : vehicle.halfW + 0.92;
     const doorX = vehicle.x + Math.cos(vehicle.yaw) * sideOff;
     const doorZ = vehicle.z - Math.sin(vehicle.yaw) * sideOff;
     const seatOff = vehicle.isMoto ? 0 : vehicle.halfW * 0.25;
@@ -483,8 +495,11 @@ export class Player {
       mode: 'enter',
       vehicle,
       isMoto: !!vehicle.isMoto,
+      isJacking: hasNpcDriver,
+      yanked: false,
+      onYankDriver: jackOptions?.onYankDriver || null,
       timer: 0,
-      duration: vehicle.isMoto ? 0.56 : 0.64,
+      duration: hasNpcDriver ? (vehicle.isMoto ? 1.18 : 1.38) : (vehicle.isMoto ? 0.56 : 0.64),
       startX: this.x,
       startZ: this.z,
       doorX,
@@ -560,8 +575,145 @@ export class Player {
     const curDoorZ = v.z - Math.sin(v.yaw) * sideOff;
 
     if (anim.mode === 'enter') {
-      if (anim.isMoto) {
-        // Motorcycle Mount: approach saddle -> swing right leg HIGH over seat -> settle onto bike!
+      if (anim.isJacking && anim.isMoto) {
+        // ==================== BIKE-JACKING ANIMATION: SHOVE RIDER OFF MOTO & MOUNT! ====================
+        if (t < 0.22) {
+          // Step up aggressively beside the seated biker & wind up shove
+          const p = t / 0.22;
+          this.x = anim.startX + (curDoorX - anim.startX) * p;
+          this.z = anim.startZ + (curDoorZ - anim.startZ) * p;
+          this.yaw = v.yaw - Math.PI * 0.5;
+          this.upperBody.rotation.y = -0.55 * p;
+          this.upperBody.rotation.x = 0.18 * p;
+          this.leftArm.rotation.x = -0.95 * p;
+          this.rightArm.rotation.x = -1.15 * p;
+          this.leftForearm.rotation.x = -0.85 * p;
+          this.rightForearm.rotation.x = -0.85 * p;
+          this.leftLeg.rotation.x = Math.sin(p * Math.PI) * 0.38;
+          this.rightLeg.rotation.x = -Math.sin(p * Math.PI) * 0.38;
+        } else if (t < 0.54) {
+          // Violent two-handed shove throwing the NPC rider off the opposite side onto the pavement!
+          const p = (t - 0.22) / 0.32;
+          const shove = Math.sin(p * Math.PI);
+          this.x = curDoorX - Math.cos(v.yaw) * shove * 0.22;
+          this.z = curDoorZ + Math.sin(v.yaw) * shove * 0.22;
+          this.yaw = v.yaw - Math.PI * 0.5;
+          this.upperBody.rotation.x = 0.36 * shove;
+          this.upperBody.rotation.y = -0.55 + p * 1.15;
+          this.leftArm.rotation.x = -1.62;
+          this.rightArm.rotation.x = -1.68;
+          this.leftForearm.rotation.x = -0.15;
+          this.rightForearm.rotation.x = -0.15;
+          this.leftLeg.rotation.x = -0.28 * shove;
+          this.rightLeg.rotation.x = 0.28 * shove;
+
+          if (!anim.yanked && p >= 0.38) {
+            anim.yanked = true;
+            v.riderEjected = true;
+            v.rollAngle = -0.34;
+            v.bounceVel = 0.95;
+            if (anim.onYankDriver) anim.onYankDriver(v, true);
+          }
+        } else {
+          // Grab handlebars & swing right leg HIGH over saddle to ride!
+          const p = (t - 0.54) / 0.46;
+          const arc = Math.sin(p * Math.PI);
+          this.x = curDoorX + (curSeatX - curDoorX) * p;
+          this.z = curDoorZ + (curSeatZ - curDoorZ) * p;
+          this.yaw = (v.yaw - Math.PI * 0.5) + (Math.PI * 0.5) * p;
+          this.bodyPivot.position.y = 0.08 + arc * 0.15 - p * 0.08;
+          this.rightLeg.rotation.z = -arc * 1.28;
+          this.rightLeg.rotation.x = -arc * 0.55 - p * 0.45;
+          this.rightKnee.rotation.x = arc * 0.85 + p * 0.7;
+          this.leftLeg.rotation.x = -p * 0.45;
+          this.leftKnee.rotation.x = p * 0.7;
+          this.leftArm.rotation.x = -1.05;
+          this.rightArm.rotation.x = -1.05;
+          this.leftForearm.rotation.x = -0.25;
+          this.rightForearm.rotation.x = -0.25;
+          this.upperBody.rotation.x = p * 0.24;
+          this.upperBody.rotation.y *= 0.82;
+        }
+      } else if (anim.isJacking && !anim.isMoto) {
+        // ==================== CARJACKING ANIMATION: RIP DOOR OPEN, YANK DRIVER TO PAVEMENT & BOARD! ====================
+        if (t < 0.22) {
+          // Step up to driver's door & rip it wide open!
+          const p = t / 0.22;
+          v.setDoorOpen(Math.min(1, p * 1.5));
+          this.x = anim.startX + (curDoorX - anim.startX) * p;
+          this.z = anim.startZ + (curDoorZ - anim.startZ) * p;
+          this.yaw = v.yaw - Math.PI * 0.5;
+          this.rightArm.rotation.x = -1.25 * p;
+          this.leftArm.rotation.x = -0.45 * p;
+          this.leftLeg.rotation.x = Math.sin(p * Math.PI) * 0.35;
+          this.rightLeg.rotation.x = -Math.sin(p * Math.PI) * 0.35;
+        } else if (t < 0.58) {
+          // Lean inside cab -> grab NPC driver -> VIOLENTLY YANK & THROW THEM ONTO THE STREET!
+          const p = (t - 0.22) / 0.36;
+          v.setDoorOpen(1);
+          this.yaw = v.yaw - Math.PI * 0.5;
+          if (p < 0.42) {
+            // Reach deep inside to grab driver by the collar
+            const rp = p / 0.42;
+            this.x = curDoorX - Math.cos(v.yaw) * rp * 0.26;
+            this.z = curDoorZ + Math.sin(v.yaw) * rp * 0.26;
+            this.bodyPivot.position.y = -0.14 * rp;
+            this.upperBody.rotation.x = 0.48 * rp;
+            this.upperBody.rotation.y = 0.32 * rp;
+            this.leftArm.rotation.x = -1.52 * rp;
+            this.rightArm.rotation.x = -1.55 * rp;
+            this.leftForearm.rotation.x = -0.45 * rp;
+            this.rightForearm.rotation.x = -0.45 * rp;
+          } else {
+            // Pull back & fling driver outward onto the asphalt!
+            const yp = (p - 0.42) / 0.58;
+            const whip = Math.sin(yp * Math.PI);
+            this.x = curDoorX + Math.cos(v.yaw) * whip * 0.22;
+            this.z = curDoorZ - Math.sin(v.yaw) * whip * 0.22;
+            this.bodyPivot.position.y = -0.14 * (1 - yp);
+            this.upperBody.rotation.x = 0.48 * (1 - yp) - 0.16 * whip;
+            this.upperBody.rotation.y = 0.32 - yp * 1.18;
+            this.leftArm.rotation.x = -1.52 + yp * 0.7;
+            this.rightArm.rotation.x = -1.55 + yp * 0.65;
+            this.leftArm.rotation.z = -0.45 * whip;
+            this.rightArm.rotation.z = 0.35 * whip;
+            this.leftLeg.rotation.x = 0.24 * whip;
+            this.rightLeg.rotation.x = -0.26 * whip;
+
+            if (!anim.yanked) {
+              anim.yanked = true;
+              v.riderEjected = true;
+              v.bounceVel = -0.85;
+              v.rollAngle += 0.12;
+              if (anim.onYankDriver) anim.onYankDriver(v, false);
+            }
+          }
+        } else if (t < 0.9) {
+          // Duck smoothly into the freshly cleared driver's seat!
+          const p = (t - 0.58) / 0.32;
+          v.setDoorOpen(1);
+          this.x = curDoorX + (curSeatX - curDoorX) * p;
+          this.z = curDoorZ + (curSeatZ - curDoorZ) * p;
+          this.yaw = (v.yaw - Math.PI * 0.5) + (Math.PI * 0.5) * p;
+          this.bodyPivot.position.y = -0.34 * p;
+          this.upperBody.rotation.x = 0.35 * Math.sin(p * Math.PI);
+          this.upperBody.rotation.y *= 0.8;
+          this.leftLeg.rotation.x = -0.85 * p;
+          this.rightLeg.rotation.x = -0.85 * p;
+          this.leftKnee.rotation.x = 1.05 * p;
+          this.rightKnee.rotation.x = 1.05 * p;
+          this.leftArm.rotation.x = -0.95 * p;
+          this.rightArm.rotation.x = -0.95 * p;
+          this.leftArm.rotation.z *= 0.8;
+          this.rightArm.rotation.z *= 0.8;
+        } else {
+          v.setDoorOpen(0);
+          this.x = curSeatX;
+          this.z = curSeatZ;
+          this.yaw = v.yaw;
+        }
+      } else if (anim.isMoto) {
+        // Empty Motorcycle Mount: approach saddle -> swing right leg HIGH over seat -> settle onto bike!
         if (t < 0.32) {
           const p = t / 0.32;
           this.x = anim.startX + (curDoorX - anim.startX) * p;
@@ -627,6 +779,11 @@ export class Player {
       if (t >= 1) {
         const cb = anim.onComplete;
         v.bounceVel = anim.isMoto ? -0.95 : -0.7;
+        this.upperBody.rotation.set(0, 0, 0);
+        this.leftArm.rotation.set(0, 0, 0);
+        this.rightArm.rotation.set(0, 0, 0);
+        this.leftLeg.rotation.set(0, 0, 0);
+        this.rightLeg.rotation.set(0, 0, 0);
         this.enterVehicle(v);
         if (cb) cb(v);
       }

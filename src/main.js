@@ -561,6 +561,11 @@ class Game {
         input.endFrame();
         return;
       } else if (nearbyVehicle) {
+        const hasNpcDriver = !!(
+          !nearbyVehicle.riderEjected &&
+          !nearbyVehicle.driver &&
+          (nearbyVehicle.isTraffic || (nearbyVehicle.isPolice && nearbyVehicle.sirenActive))
+        );
         const wasPoliceOrTraffic = nearbyVehicle.isPolice || nearbyVehicle.isTraffic;
         if (nearbyVehicle.isPolice) {
           this.police.addCrime(2);
@@ -568,9 +573,24 @@ class Game {
           this.police.addCrime(1);
         }
         this.audio.playBeep(420, 0.08);
-        player.startEnterVehicle(nearbyVehicle, () => {
-          this.hud.showRadioBanner(this.audio.getCurrentStation());
-        });
+        player.startEnterVehicle(
+          nearbyVehicle,
+          () => {
+            this.hud.showRadioBanner(this.audio.getCurrentStation());
+          },
+          {
+            hasNpcDriver,
+            onYankDriver: (veh, isMoto) => {
+              this.npcManager.spawnJackedDriver(veh, isMoto);
+              this.audio.playImpact(isMoto ? 9.5 : 8.5);
+              this.engine.addScreenShake(isMoto ? 0.24 : 0.18, 0.14);
+              this.npcManager.alertPanic(veh.x, veh.z, 26);
+              if (this.police.isAnyPoliceNear(veh.x, veh.z, 48)) {
+                this.police.addCrime(1);
+              }
+            }
+          }
+        );
       }
     }
 

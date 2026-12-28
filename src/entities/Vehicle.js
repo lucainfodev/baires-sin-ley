@@ -504,6 +504,7 @@ export class Vehicle {
     this.motoLaySide = 1;
     this.motoLayTimer = 0;
     this.riderEjected = false;
+    this.beingJacked = false;
 
     const palette = this.spec.colors;
     this.bodyColor = colorOverride ?? palette[Math.floor(Math.random() * palette.length)];
@@ -1871,9 +1872,9 @@ export class Vehicle {
       }
     }
 
-    // Show visible seated driver inside cabin (or on motorcycle) whenever driven by Player, Traffic or Police!
+    // Show visible seated driver inside cabin (or on motorcycle) whenever driven by Player, Traffic, Police or mid-jack!
     if (this.driverMesh) {
-      const occupied = !this.riderEjected && !!(this.driver || this.isTraffic || this.sirenActive);
+      const occupied = !this.riderEjected && !!(this.driver || this.isTraffic || this.sirenActive || this.beingJacked);
       this.driverMesh.visible = occupied;
       if (occupied && this.driverTorso) {
         this.driverTorso.material = this.driver

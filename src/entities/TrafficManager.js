@@ -129,7 +129,7 @@ export class TrafficManager {
       const ag = this.agents[i];
       const v = ag.vehicle;
 
-      if (v.driver === player || v.exploded || v.riderEjected) {
+      if (v.driver === player || v.exploded || v.riderEjected || v.beingJacked) {
         v.isTraffic = false;
         this.agents.splice(i, 1);
         continue;

@@ -468,6 +468,34 @@ export class NPC {
     return !this.alive;
   }
 
+  /**
+   * Throws an NPC driver out of their car door or shoves them off their motorcycle onto the asphalt!
+   * They tumble/bounce on the pavement, stay down bruised briefly, then scramble up and flee in panic!
+   */
+  throwFromCarjack(vehicle, isMoto = false) {
+    const rightX = Math.cos(vehicle.yaw);
+    const rightZ = -Math.sin(vehicle.yaw);
+    // Car: yank driver out through left driver's door (+right side in vehicle local coords).
+    // Moto: shove biker violently off the opposite side (-right side) onto the street!
+    const throwDir = isMoto ? -1 : 1;
+    const spawnDist = isMoto ? 0.72 : vehicle.halfW + 0.85;
+
+    this.x = vehicle.x + rightX * throwDir * spawnDist;
+    this.z = vehicle.z + rightZ * throwDir * spawnDist;
+    this.y = isMoto ? 0.92 : 0.72;
+    this.mesh.position.set(this.x, this.y, this.z);
+
+    const throwSpd = isMoto ? 6.6 : 5.4;
+    const lx = rightX * throwDir * throwSpd + (Math.random() - 0.5) * 1.2;
+    const lz = rightZ * throwDir * throwSpd + (Math.random() - 0.5) * 1.2;
+    const vy = isMoto ? 3.4 : 2.6;
+
+    this.hp = Math.max(12, this.hp - (isMoto ? 14 : 10));
+    this.surviveRecoverTimer = 1.65;
+    this.fleeFrom(vehicle.x, vehicle.z, 10.0);
+    this._launchRagdoll(lx, vy, lz, true);
+  }
+
   revive() {
     this.alive = true;
     this.hp = this.isHostile ? 95 : 40;
@@ -1106,6 +1134,21 @@ export class NPCManager {
       if (oldest) oldest.dispose();
     }
     return { rider, killed };
+  }
+
+  /**
+   * Spawns a live NPC driver yanked out of a car door or shoved off a motorcycle by the player!
+   */
+  spawnJackedDriver(vehicle, isMoto = false) {
+    const plan = this._randomSidewalkPlanNear(vehicle.x, vehicle.z);
+    const victim = new NPC(this.scene, vehicle.x, vehicle.z, false, plan);
+    victim.throwFromCarjack(vehicle, isMoto);
+    this.civilians.push(victim);
+    if (this.civilians.length > this.maxCivilians + 8) {
+      const oldest = this.civilians.shift();
+      if (oldest) oldest.dispose();
+    }
+    return victim;
   }
 
   alertPanic(srcX, srcZ, radius = 38) {
