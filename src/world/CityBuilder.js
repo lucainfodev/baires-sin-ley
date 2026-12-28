@@ -60,7 +60,9 @@ export const LANDMARKS = {
   OBELISCO_SPORT_SPAWN: { x: 28, z: -26, label: 'Av. 9 de Julio' },
   RESIDENCIAL_BELGRANO: { x: -116, z: -332, label: 'Belgrano Residencial' },
   CAMPO_ESTANCIA: { x: -404, z: -44, label: 'Estancia La Pampa' },
-  CAMPO_GALPON: { x: -404, z: -32, label: 'Galpón Rural' }
+  CAMPO_GALPON: { x: -404, z: -32, label: 'Galpón Rural' },
+  HOSPITAL: { x: -116, z: 116, spawnX: -116, spawnZ: 138, label: 'Hospital Porteño (SAME)' },
+  COMISARIA: { x: 116, z: -188, spawnX: 116, spawnZ: -166, label: 'Comisaría 1ª (PFA)' }
 };
 
 export function getDistrictName(x, z) {
@@ -154,6 +156,8 @@ export class CityBuilder {
   _getBlockType(gx, gz) {
     // Classic core landmarks shifted +2 into the 10x10 grid so world coords stay identical!
     if (gx === 3 && gz === 7) return 'garage';
+    if (gx === 4 && gz === 7) return 'hospital';
+    if (gx === 7 && gz === 3) return 'comisaria';
     if (gx === 5 && gz === 8) return 'callejon';
     if ((gx === 4 || gx === 5) && gz === 4) return 'park';
     if (gx === 9 && gz === 6) return 'puerto_dock';
@@ -384,6 +388,10 @@ export class CityBuilder {
           addCol(b.cx, b.cz - 14, 42, 9.5, 18, 'garage');
           addCol(b.cx - 22, b.cz + 8, 4, 4.5, 24, 'wall');
           addCol(b.cx + 22, b.cz + 8, 4, 4.5, 24, 'wall');
+        } else if (type === 'hospital') {
+          addCol(b.cx, b.cz - 10, 44, 17, 24, 'hospital');
+        } else if (type === 'comisaria') {
+          addCol(b.cx, b.cz - 10, 42, 13, 24, 'comisaria');
         } else if (type === 'callejon') {
           addCol(b.cx - 17, b.cz, 14, 11, 44, 'callejon_wall');
           addCol(b.cx + 17, b.cz, 14, 10, 44, 'callejon_wall');
@@ -1215,6 +1223,67 @@ export class CityBuilder {
           const yardLight = new THREE.PointLight(0xffcb78, 3.0, 44, 1.5);
           yardLight.position.set(b.cx, 7.8, b.cz + 8);
           group.add(yardLight);
+        } else if (type === 'hospital') {
+          // Hospital General Porteño (SAME 107) — white medical complex + glowing 3D Red Cross + ambulance bay!
+          const hospMat = new THREE.MeshStandardMaterial({ color: 0xdce4ec, roughness: 0.65, metalness: 0.08 });
+          disposableMats.push(hospMat);
+          const hGeo = new THREE.BoxGeometry(44, 17, 24);
+          disposableGeos.push(hGeo);
+          const hMesh = new THREE.Mesh(hGeo, [sh.officeMats[0], sh.officeMats[0], sh.roofMat, sh.roofMat, hospMat, sh.officeMats[0]]);
+          hMesh.position.set(b.cx, 8.78, b.cz - 10);
+          hMesh.castShadow = true;
+          hMesh.receiveShadow = true;
+          group.add(hMesh);
+
+          // Emergency canopy over front entrance + glowing 3D Red Cross!
+          const canopyGeo = new THREE.BoxGeometry(16, 0.5, 6.5);
+          const crossVGeo = new THREE.BoxGeometry(1.1, 3.6, 0.35);
+          const crossHGeo = new THREE.BoxGeometry(3.6, 1.1, 0.35);
+          const redCrossMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 0.25, 0.25) });
+          disposableGeos.push(canopyGeo, crossVGeo, crossHGeo);
+          disposableMats.push(redCrossMat);
+          const canopy = new THREE.Mesh(canopyGeo, hospMat);
+          canopy.position.set(b.cx, 4.6, b.cz + 5.0);
+          const crossV = new THREE.Mesh(crossVGeo, redCrossMat);
+          crossV.position.set(b.cx, 12.2, b.cz + 2.2);
+          const crossH = new THREE.Mesh(crossHGeo, redCrossMat);
+          crossH.position.set(b.cx, 12.2, b.cz + 2.2);
+          group.add(canopy, crossV, crossH);
+
+          addNeon(b.cx, 6.6, b.cz + 2.25, 0, { text: 'HOSPITAL PORTEÑO · SAME', bg: '#102436', fg: '#ffffff', bd: '#ff4242' }, 14.5, 2.2);
+          const hospLight = new THREE.PointLight(0xdaf0ff, 3.8, 48, 1.4);
+          hospLight.position.set(b.cx, 7.5, b.cz + 10);
+          group.add(hospLight);
+        } else if (type === 'comisaria') {
+          // Comisaría 1ª Policía Federal — institutional dark navy/stone headquarters + blue beacons!
+          const polMat = new THREE.MeshStandardMaterial({ color: 0x22385c, roughness: 0.68, metalness: 0.14 });
+          disposableMats.push(polMat);
+          const pGeo = new THREE.BoxGeometry(42, 13, 24);
+          disposableGeos.push(pGeo);
+          const pMesh = new THREE.Mesh(pGeo, [sh.officeMats[1], sh.officeMats[1], sh.roofMat, sh.roofMat, polMat, sh.officeMats[1]]);
+          pMesh.position.set(b.cx, 6.78, b.cz - 10);
+          pMesh.castShadow = true;
+          pMesh.receiveShadow = true;
+          group.add(pMesh);
+
+          const canopyGeo = new THREE.BoxGeometry(14, 0.55, 5.5);
+          const blueBeaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.3, 3.2) });
+          disposableGeos.push(canopyGeo);
+          disposableMats.push(blueBeaconMat);
+          const canopy = new THREE.Mesh(canopyGeo, polMat);
+          canopy.position.set(b.cx, 4.4, b.cz + 4.6);
+          group.add(canopy);
+          for (const bx of [-6.2, 6.2]) {
+            const lamp = new THREE.Mesh(sh.beaconGeo, blueBeaconMat);
+            lamp.scale.setScalar(1.8);
+            lamp.position.set(b.cx + bx, 4.95, b.cz + 7.0);
+            group.add(lamp);
+          }
+
+          addNeon(b.cx, 6.8, b.cz + 2.25, 0, { text: 'COMISARÍA 1ª · PFA', bg: '#0c1b36', fg: '#68b8ff', bd: '#3f96eb' }, 13.5, 2.2);
+          const polLight = new THREE.PointLight(0x5caeff, 3.6, 46, 1.45);
+          polLight.position.set(b.cx, 7.5, b.cz + 10);
+          group.add(polLight);
         } else if (type === 'callejon') {
           addBuilding(b.cx - 17, b.cz, 14, 11, 44, sh.barrioMats[0], false);
           addBuilding(b.cx + 17, b.cz, 14, 10, 44, sh.barrioMats[2], false);

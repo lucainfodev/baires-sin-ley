@@ -58,6 +58,8 @@ export class Menu {
       else if (b.type === 'campo' || b.type === 'estancia') col = '#21341d';
       else if (b.type === 'puerto' || b.type === 'puerto_dock') col = '#232832';
       else if (b.type === 'garage') col = '#352e1e';
+      else if (b.type === 'hospital') col = '#203846';
+      else if (b.type === 'comisaria') col = '#1a2845';
       else if (b.type === 'callejon') col = '#321e22';
       ctx.fillStyle = col;
       ctx.fillRect(toMap(b.minX), toMap(b.minZ), b.w * scale, b.d * scale);
@@ -107,7 +109,9 @@ export class Menu {
       { x: LANDMARKS.CALLEJON_SUR.x, z: LANDMARKS.CALLEJON_SUR.z + 24, text: 'SAN TELMO' },
       { x: LANDMARKS.PUERTO_DARSENA.x - 18, z: LANDMARKS.PUERTO_DARSENA.z - 22, text: 'DÁRSENA SUR' },
       { x: LANDMARKS.RESIDENCIAL_BELGRANO.x, z: LANDMARKS.RESIDENCIAL_BELGRANO.z, text: 'BELGRANO RESIDENCIAL' },
-      { x: LANDMARKS.CAMPO_ESTANCIA.x + 12, z: LANDMARKS.CAMPO_ESTANCIA.z - 16, text: 'ESTANCIA LA PAMPA' }
+      { x: LANDMARKS.CAMPO_ESTANCIA.x + 12, z: LANDMARKS.CAMPO_ESTANCIA.z - 16, text: 'ESTANCIA LA PAMPA' },
+      { x: LANDMARKS.HOSPITAL.x, z: LANDMARKS.HOSPITAL.z, text: 'HOSPITAL SAME' },
+      { x: LANDMARKS.COMISARIA.x, z: LANDMARKS.COMISARIA.z, text: 'COMISARÍA 1ª' }
     ];
     ctx.font = '700 11px "Barlow Condensed", Arial, sans-serif';
     ctx.textAlign = 'center';

@@ -243,7 +243,8 @@ export class NPC {
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
-      this.deathTimer = 10;
+      this.deathTimer = 32; // Stays on asphalt long enough for SAME Ambulance & Paramedics to arrive!
+      this.beingTreated = false;
       this.mesh.rotation.x = Math.PI / 2;
       this.mesh.position.y = 0.42;
       if (this.hostileMarker) this.hostileMarker.visible = false;
@@ -252,9 +253,27 @@ export class NPC {
     return false;
   }
 
+  /**
+   * Called by SAME 107 Paramedics after CPR animation to revive a downed pedestrian!
+   */
+  revive() {
+    this.alive = true;
+    this.hp = this.isHostile ? 95 : 40;
+    this.deathTimer = 0;
+    this.beingTreated = false;
+    this.fleeTimer = 0;
+    this.navState = 'sidewalk';
+    this.mesh.rotation.x = 0;
+    this.y = 0.28;
+    this.mesh.position.set(this.x, this.y, this.z);
+    if (this.hostileMarker) this.hostileMarker.visible = this.isHostile;
+  }
+
   update(dt, player, collisions, vehicles, onHostileShoot, onRunOver, signalState = 'ns_green') {
     if (!this.alive) {
-      this.deathTimer -= dt;
+      if (!this.beingTreated) {
+        this.deathTimer -= dt;
+      }
       return;
     }
 

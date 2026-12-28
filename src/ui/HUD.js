@@ -1,4 +1,4 @@
-import { getDistrictName } from '../world/CityBuilder.js';
+import { getDistrictName, LANDMARKS } from '../world/CityBuilder.js';
 import { SUBWAY_STATIONS } from '../world/SubwaySystem.js';
 import { StreetGPS } from '../gameplay/StreetGPS.js';
 
@@ -210,6 +210,8 @@ export class HUD {
       else if (b.type === 'campo' || b.type === 'estancia') col = '#2b3d22';
       else if (b.type === 'puerto' || b.type === 'puerto_dock') col = '#2c2f36';
       else if (b.type === 'garage') col = '#403824';
+      else if (b.type === 'hospital') col = '#2a3d4c';
+      else if (b.type === 'comisaria') col = '#1d2d4a';
       else if (b.type === 'callejon') col = '#3d2528';
       ctx.fillStyle = col;
       ctx.fillRect(toMap(b.minX), toMap(b.minZ), b.w * scale, b.d * scale);
@@ -475,6 +477,9 @@ export class HUD {
       } else if (garagePrompt) {
         this._setTextIfChanged('interact', this.elInteract, garagePrompt);
         this.elInteract.classList.add('visible');
+      } else if (v.type === 'firetruck') {
+        this._setTextIfChanged('interact', this.elInteract, '[CLICK IZQ] DISPARAR CAÑÓN DE AGUA (BOMBEROS)');
+        this.elInteract.classList.add('visible');
       } else if (v.type === 'taxi' && !activities.taxiActive && missionManager.state !== 'active') {
         this._setTextIfChanged('interact', this.elInteract, '[T] INICIAR MODO TAXISTA');
         this.elInteract.classList.add('visible');
@@ -604,6 +609,12 @@ export class HUD {
         const blink = Math.floor(performance.now() / 160) % 2 === 0;
         ctx.fillStyle = blink ? '#ff3b3b' : '#3b9eff';
         ctx.fillRect(vx - 3, vy - 3, 6, 6);
+      } else if (v.type === 'ambulance') {
+        ctx.fillStyle = '#26e88a';
+        ctx.fillRect(vx - 3, vy - 3, 6, 6);
+      } else if (v.type === 'firetruck') {
+        ctx.fillStyle = '#ff442b';
+        ctx.fillRect(vx - 3.5, vy - 3.5, 7, 7);
       } else if (v.type === 'colectivo') {
         ctx.fillStyle = '#ff6b4a';
         ctx.fillRect(vx - 3, vy - 3, 6, 6);
@@ -632,6 +643,24 @@ export class HUD {
       ctx.strokeRect(vx - 6, vy - 6, 12, 12);
       ctx.fillStyle = vn.owned ? vn.mapColor : '#5cd67d';
       ctx.fillText(vn.mapIcon, vx, vy + 0.5);
+    }
+
+    // Hospital SAME (+) and Comisaría 1ª (P) icons on Minimap!
+    const civicIcons = [
+      { x: LANDMARKS.HOSPITAL.x, z: LANDMARKS.HOSPITAL.z, label: '+', color: '#ff4a4a' },
+      { x: LANDMARKS.COMISARIA.x, z: LANDMARKS.COMISARIA.z, label: 'P', color: '#4da6ff' }
+    ];
+    for (const ci of civicIcons) {
+      const ix = worldToMiniX(ci.x);
+      const iy = worldToMiniY(ci.z);
+      if (ix < 6 || ix > w - 6 || iy < 6 || iy > h - 6) continue;
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(ix - 6.5, iy - 6.5, 13, 13);
+      ctx.strokeStyle = ci.color;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(ix - 6.5, iy - 6.5, 13, 13);
+      ctx.fillStyle = ci.color;
+      ctx.fillText(ci.label, ix, iy + 0.5);
     }
 
     // On-foot Federal Police Officers on Minimap (flashing red/blue dots)

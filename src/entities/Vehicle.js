@@ -123,6 +123,38 @@ export const VEHICLE_SPECS = {
     plate: 'MOT 150',
     isMoto: true,
     colors: [0xb81d24, 0x1a1e26, 0x1b4e8c, 0xd47d17]
+  },
+  ambulance: {
+    name: 'Ambulancia SAME 107',
+    width: 2.16,
+    length: 5.5,
+    height: 2.38,
+    maxSpeed: 33,
+    accel: 21,
+    brake: 32,
+    turnRate: 2.35,
+    driftGrip: 2.8,
+    grip: 7.8,
+    mass: 1.85,
+    maxHp: 185,
+    plate: 'SAM 107',
+    colors: [0xf0f3f7]
+  },
+  firetruck: {
+    name: 'Autobomba Bomberos (100)',
+    width: 2.42,
+    length: 7.45,
+    height: 2.85,
+    maxSpeed: 30,
+    accel: 17,
+    brake: 26,
+    turnRate: 1.85,
+    driftGrip: 3.1,
+    grip: 7.5,
+    mass: 3.15,
+    maxHp: 290,
+    plate: 'BOM 100',
+    colors: [0xc41a1a]
   }
 };
 
@@ -497,7 +529,7 @@ export class Vehicle {
     this.rearDamage = 0;
     this.sideDamage = 0;
     this.nitro = NITRO_CONFIG.MAX;
-    if (this.type !== 'taxi' && this.type !== 'police' && this.type !== 'colectivo') {
+    if (this.type !== 'taxi' && this.type !== 'police' && this.type !== 'colectivo' && this.type !== 'ambulance' && this.type !== 'firetruck') {
       const next = RESPRAY_PALETTE[Math.floor(Math.random() * RESPRAY_PALETTE.length)];
       this.bodyColor = next;
       this.bodyMat.color.setHex(next);
@@ -548,6 +580,10 @@ export class Vehicle {
       this._buildMotoBody(this.bodyPivot, w, l);
     } else if (this.type === 'colectivo') {
       this._buildColectivoBody(this.bodyPivot, w, l);
+    } else if (this.type === 'ambulance') {
+      this._buildAmbulanceBody(this.bodyPivot, w, l);
+    } else if (this.type === 'firetruck') {
+      this._buildFiretruckBody(this.bodyPivot, w, l);
     } else if (this.type === 'pickup') {
       this._buildPickupBody(this.bodyPivot, w, l);
     } else if (this.type === 'sport') {
@@ -1179,6 +1215,155 @@ export class Vehicle {
   }
 
   /**
+   * Sculpted Buenos Aires SAME 107 Ambulance with forward transparent cab,
+   * rear medical box, green/red reflective stripes, 3D Red Crosses & strobe lightbar!
+   */
+  _buildAmbulanceBody(g, w, l) {
+    const hl = l * 0.5;
+    const sameGreenMat = new THREE.MeshStandardMaterial({ color: 0x148c4e, roughness: 0.4 });
+    const crossRedMat = new THREE.MeshStandardMaterial({ color: 0xc91e24, roughness: 0.35 });
+
+    const lowerGeo = buildExtrudedProfile(
+      'amb_lower',
+      [
+        [-hl, 0.42],
+        [hl, 0.42],
+        [hl, 1.06],
+        [hl - 0.16, 1.15],
+        [hl * 0.36, 1.18],
+        [-hl, 1.16]
+      ],
+      w,
+      0.06
+    );
+    const lower = new THREE.Mesh(lowerGeo, this.bodyMat);
+    lower.castShadow = true;
+    lower.receiveShadow = true;
+    g.add(lower);
+
+    // Forward transparent cab with visible paramedic driver
+    this._addTransparentCabin(g, w, hl * 0.42, -hl * 0.06, 1.16, 1.98, this.bodyMat, false);
+    this._addDeformableHoodAndDents(g, w, 1.17, hl - 0.12, hl * 0.52);
+
+    // Tall rear medical patient compartment box
+    const boxLen = hl * 1.12;
+    const medBox = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, 1.24, boxLen), this.bodyMat);
+    medBox.position.set(0, 1.76, -hl + boxLen * 0.5 + 0.02);
+    medBox.castShadow = true;
+    const stripeG = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.24, boxLen + 0.02), sameGreenMat);
+    stripeG.position.set(0, 1.24, -hl + boxLen * 0.5 + 0.02);
+    g.add(medBox, stripeG);
+
+    // 3D Red Medical Crosses on both sides & top front brow!
+    for (const s of [-1, 1]) {
+      const cV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.58, 0.18), crossRedMat);
+      cV.position.set(s * (w * 0.5 + 0.02), 1.82, -hl * 0.45);
+      const cH = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.18, 0.58), crossRedMat);
+      cH.position.set(s * (w * 0.5 + 0.02), 1.82, -hl * 0.45);
+      g.add(cV, cH);
+    }
+
+    // Emergency roof lightbar (flashing green/white & red!)
+    const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.1, 0.28), DARK_TRIM_MAT);
+    barBase.position.set(0, 2.42, hl * 0.02);
+    this.sirenRedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.05, 0.05) });
+    this.sirenBlueMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.08, 0.35, 0.18) });
+    const lA = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.2, 0.24), this.sirenRedMat);
+    lA.position.set(-0.34, 2.54, hl * 0.02);
+    const lB = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.2, 0.24), this.sirenBlueMat);
+    lB.position.set(0.34, 2.54, hl * 0.02);
+    this.sirenPointLight = new THREE.PointLight(0xff2a2a, 0, 22, 1.8);
+    this.sirenPointLight.position.set(0, 3.0, hl * 0.02);
+    g.add(barBase, lA, lB, this.sirenPointLight);
+
+    this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.22, 0.22), CHROME_MAT);
+    this.frontBumper.position.set(0, 0.48, hl + 0.06);
+    this.rearBumper = this.frontBumper.clone();
+    this.rearBumper.position.z = -hl - 0.06;
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.24), makePlateMaterial(this.spec.plate));
+    plateR.position.set(0, 0.72, -hl - 0.03);
+    plateR.rotation.y = Math.PI;
+    g.add(this.frontBumper, this.rearBumper, plateR);
+  }
+
+  /**
+   * Heavy Bomberos de la Ciudad Firetruck (Autobomba 100) with transparent front cab,
+   * silver equipment roll-up bays, extendable roof ladder, rotating water cannon turret & strobes!
+   */
+  _buildFiretruckBody(g, w, l) {
+    const hl = l * 0.5;
+    const silverBayMat = new THREE.MeshStandardMaterial({ color: 0xbac4cf, metalness: 0.72, roughness: 0.32 });
+    const yelStripeMat = new THREE.MeshStandardMaterial({ color: 0xf4c41c, roughness: 0.38 });
+
+    // Cab-over front chassis + rear fire-engine equipment body
+    const frontCabLower = new THREE.Mesh(new THREE.BoxGeometry(w, 1.08, 2.2), this.bodyMat);
+    frontCabLower.position.set(0, 1.0, hl - 1.1);
+    frontCabLower.castShadow = true;
+    const rearEngineBody = new THREE.Mesh(new THREE.BoxGeometry(w, 2.05, l - 2.35), this.bodyMat);
+    rearEngineBody.position.set(0, 1.48, -1.18);
+    rearEngineBody.castShadow = true;
+    const yelBand = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.2, l - 0.08), yelStripeMat);
+    yelBand.position.set(0, 1.18, 0);
+    g.add(frontCabLower, rearEngineBody, yelBand);
+
+    // Transparent forward cab glass + visible driver!
+    this._addTransparentCabin(g, w, hl - 0.06, hl - 2.05, 1.54, 2.52, this.bodyMat, false);
+
+    // Silver roll-up equipment bays along both sides
+    for (const s of [-1, 1]) {
+      for (const bz of [-0.1, -1.65, -3.0]) {
+        const bay = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.05, 1.18), silverBayMat);
+        bay.position.set(s * (w * 0.5 + 0.01), 1.72, bz);
+        g.add(bay);
+      }
+    }
+
+    // Extendable chrome ladder rack mounted on top of the firetruck!
+    const ladderRailL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 4.9), CHROME_MAT);
+    ladderRailL.position.set(-0.34, 2.66, -1.1);
+    const ladderRailR = ladderRailL.clone();
+    ladderRailR.position.x = 0.34;
+    g.add(ladderRailL, ladderRailR);
+    for (let rz = -3.3; rz <= 1.1; rz += 0.55) {
+      const rung = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.06, 0.06), CHROME_MAT);
+      rung.position.set(0, 2.66, rz);
+      g.add(rung);
+    }
+
+    // Roof water-cannon monitor turret
+    const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.32, 10), CHROME_MAT);
+    turretBase.position.set(0.55, 2.66, hl - 2.5);
+    const turretNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.72, 8), CHROME_MAT);
+    turretNozzle.rotation.x = Math.PI / 2 - 0.15;
+    turretNozzle.position.set(0.55, 2.86, hl - 2.15);
+    g.add(turretBase, turretNozzle);
+
+    // Flashing red/white roof emergency strobes
+    const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.3), DARK_TRIM_MAT);
+    barBase.position.set(0, 2.58, hl - 0.85);
+    this.sirenRedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.05, 0.05) });
+    this.sirenBlueMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.32, 0.32) });
+    const fA = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.22, 0.26), this.sirenRedMat);
+    fA.position.set(-0.42, 2.72, hl - 0.85);
+    const fB = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.22, 0.26), this.sirenBlueMat);
+    fB.position.set(0.42, 2.72, hl - 0.85);
+    this.sirenPointLight = new THREE.PointLight(0xff2222, 0, 26, 1.7);
+    this.sirenPointLight.position.set(0, 3.25, hl - 0.85);
+    g.add(barBase, fA, fB, this.sirenPointLight);
+
+    this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.28, 0.28), CHROME_MAT);
+    this.frontBumper.position.set(0, 0.52, hl + 0.1);
+    this.rearBumper = this.frontBumper.clone();
+    this.rearBumper.position.z = -hl - 0.08;
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 0.42, 0.08), CHROME_MAT);
+    grille.position.set(0, 0.92, hl + 0.02);
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.26), makePlateMaterial(this.spec.plate));
+    plateR.position.set(0, 0.72, -hl - 0.03);
+    plateR.rotation.y = Math.PI;
+    g.add(this.frontBumper, this.rearBumper, grille, plateR);
+  }
+
+  /**
    * Sculpted Argentine Street Motorcycle (Moto Urbana 150cc / Honda CG Porteña)
    * with spoked wheels, telescopic forks, fuel tank, engine block, chrome muffler,
    * steering handlebars, round chrome headlight & visible seated biker!
@@ -1381,10 +1566,27 @@ export class Vehicle {
       }
       this.bodyPivot.add(this.fireGroup);
     }
-    this.fireGroup.visible = true;
-    for (let i = 0; i < this.fireFlames.length; i++) {
-      this.fireFlames[i].group.visible = fullWreck || this.fireFlames[i].engineOnly;
+    if (this.fireGroup) {
+      this.fireGroup.visible = true;
+      for (let i = 0; i < this.fireFlames.length; i++) {
+        this.fireFlames[i].group.visible = fullWreck || this.fireFlames[i].engineOnly;
+      }
     }
+  }
+
+  /**
+   * Called by Bomberos firefighters (or Firetruck water cannon) to extinguish flames!
+   */
+  extinguishFire() {
+    if (!this.isOnFire && this.postExplodeFireTimer <= 0) return false;
+    this.isOnFire = false;
+    this.burnTimer = 0;
+    this.postExplodeFireTimer = 0;
+    if (this.fireGroup) this.fireGroup.visible = false;
+    if (!this.exploded) {
+      this.hp = Math.max(this.hp, Math.round(this.maxHp * 0.28));
+    }
+    return true;
   }
 
   takeDamage(amount, onExplode = null, hitZone = 'front') {
@@ -1748,28 +1950,33 @@ export class Vehicle {
       this.bodyPivot.rotation.z = this.rollAngle;
     }
 
-    if (this.isPolice && this.sirenRedMat && this.sirenBlueMat) {
+    const hasEmergencyBar = this.isPolice || this.type === 'ambulance' || this.type === 'firetruck';
+    if (hasEmergencyBar && this.sirenRedMat && this.sirenBlueMat) {
       if (this.sirenActive) {
         this.sirenPhase += dt * 15;
-        const flashRed = Math.sin(this.sirenPhase) > 0;
-        if (flashRed) {
+        const flashA = Math.sin(this.sirenPhase) > 0;
+        const isAmb = this.type === 'ambulance';
+        const isFire = this.type === 'firetruck';
+        if (flashA) {
           this.sirenRedMat.color.setRGB(3.2, 0.25, 0.25);
-          this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.45);
+          this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.25);
           if (this.sirenPointLight) {
             this.sirenPointLight.color.setHex(0xff2626);
             this.sirenPointLight.intensity = 4.8;
           }
         } else {
           this.sirenRedMat.color.setRGB(0.35, 0.06, 0.06);
-          this.sirenBlueMat.color.setRGB(0.25, 1.35, 3.4);
+          if (isAmb) this.sirenBlueMat.color.setRGB(0.25, 2.8, 1.15);
+          else if (isFire) this.sirenBlueMat.color.setRGB(3.0, 2.8, 2.4);
+          else this.sirenBlueMat.color.setRGB(0.25, 1.35, 3.4);
           if (this.sirenPointLight) {
-            this.sirenPointLight.color.setHex(0x2b8eff);
+            this.sirenPointLight.color.setHex(isAmb ? 0x26e88a : isFire ? 0xfff0cc : 0x2b8eff);
             this.sirenPointLight.intensity = 4.8;
           }
         }
       } else {
         this.sirenRedMat.color.setRGB(0.35, 0.06, 0.06);
-        this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.42);
+        this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.28);
         if (this.sirenPointLight) this.sirenPointLight.intensity = 0;
       }
     }

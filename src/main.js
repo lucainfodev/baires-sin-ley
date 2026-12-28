@@ -11,6 +11,7 @@ import { Vehicle } from './entities/Vehicle.js';
 import { NPCManager } from './entities/NPC.js';
 import { TrafficManager } from './entities/TrafficManager.js';
 import { PoliceAI } from './entities/PoliceAI.js';
+import { EmergencyServices } from './entities/EmergencyServices.js';
 import { WeaponSystem } from './gameplay/WeaponSystem.js';
 import { MissionManager } from './gameplay/MissionManager.js';
 import { WorldActivities } from './gameplay/WorldActivities.js';
@@ -34,6 +35,7 @@ class Game {
     this.uiRoot = document.getElementById('ui-root');
 
     this.state = GAME_STATES.MENU;
+    this.lastEndType = 'wasted';
     this.elapsed = 0;
     this.lastTime = performance.now();
     this.showFps = false;
@@ -80,6 +82,7 @@ class Game {
       this.police
     );
     this.subway = new SubwaySystem(this.engine.scene, this.city, this.audio, this.hud);
+    this.emergency = new EmergencyServices(this.engine.scene, this.vehicles, this.hud, this.audio);
 
     this.menu = new Menu(this.uiRoot, this.minimapData, {
       onContinue: () => this.startGame(true),
@@ -167,7 +170,10 @@ class Game {
       { type: 'pickup', x: 244, z: 62, yaw: Math.PI },
       { type: 'moto', x: LANDMARKS.RESIDENCIAL_BELGRANO.x + 14, z: LANDMARKS.RESIDENCIAL_BELGRANO.z + 24, yaw: Math.PI, color: 0x1b4e8c },
       { type: 'pickup', x: LANDMARKS.CAMPO_ESTANCIA.x + 2, z: LANDMARKS.CAMPO_ESTANCIA.z + 18, yaw: Math.PI / 2, color: 0x783822 },
-      { type: 'moto', x: LANDMARKS.CAMPO_ESTANCIA.x - 10, z: LANDMARKS.CAMPO_ESTANCIA.z + 16, yaw: 0, color: 0xd47d17 }
+      { type: 'moto', x: LANDMARKS.CAMPO_ESTANCIA.x - 10, z: LANDMARKS.CAMPO_ESTANCIA.z + 16, yaw: 0, color: 0xd47d17 },
+      { type: 'ambulance', x: LANDMARKS.HOSPITAL.spawnX + 10, z: LANDMARKS.HOSPITAL.spawnZ + 2, yaw: Math.PI / 2 },
+      { type: 'firetruck', x: LANDMARKS.HOSPITAL.spawnX - 11, z: LANDMARKS.HOSPITAL.spawnZ + 2, yaw: -Math.PI / 2 },
+      { type: 'police', x: LANDMARKS.COMISARIA.spawnX + 10, z: LANDMARKS.COMISARIA.spawnZ + 2, yaw: Math.PI / 2 }
     ];
 
     for (const p of presets) {
@@ -220,6 +226,7 @@ class Game {
       this.subway.exitToSurface(this.player);
     }
     this.police.reset();
+    this.emergency.reset();
     this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
@@ -286,9 +293,36 @@ class Game {
       this.subway.exitToSurface(this.player);
     }
     this.police.reset();
+    this.emergency.reset();
     this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
-    this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
+
+    // Classic GTA Respawn: BAJADO -> Hospital Porteño (SAME), EN CANA -> Comisaría 1ª (PFA)!
+    const isBusted = this.lastEndType === 'busted';
+    const spawnPt = isBusted
+      ? { x: LANDMARKS.COMISARIA.spawnX, z: LANDMARKS.COMISARIA.spawnZ }
+      : { x: LANDMARKS.HOSPITAL.spawnX, z: LANDMARKS.HOSPITAL.spawnZ };
+
+    this.player.reset(spawnPt.x, spawnPt.z);
+    if (isBusted) {
+      const bail = Math.min(this.player.money, 1000);
+      this.player.money -= bail;
+      this.hud.showSubtitle(
+        'COMISARÍA 1ª · PFA:',
+        bail > 0
+          ? `Te largaron bajo fianza (-$${bail.toLocaleString('es-AR')} ARS). Cuidate de la Federal.`
+          : 'Te soltaron de la Comisaría 1ª. Dejá de buscar quilombo.'
+      );
+    } else {
+      const fee = Math.min(this.player.money, 500);
+      this.player.money -= fee;
+      this.hud.showSubtitle(
+        'HOSPITAL PORTEÑO · SAME:',
+        fee > 0
+          ? `Te dieron el alta en guardia (-$${fee.toLocaleString('es-AR')} ARS gastos médicos).`
+          : 'Te dieron el alta en la guardia del Hospital Porteño.'
+      );
+    }
     this.city.forceLoadAround(this.player.x, this.player.z);
 
     const hasNearbyTaxi = this.vehicles.some(
@@ -305,6 +339,7 @@ class Game {
 
   _triggerEnd(type) {
     if (this.state !== GAME_STATES.PLAYING) return;
+    this.lastEndType = type;
     this.state = GAME_STATES.GAME_OVER;
     this.input.setEnabled(false);
     this.hud.setVisible(false);
@@ -528,6 +563,10 @@ class Game {
       if (input.wasPressed('KeyT')) {
         this.activities.toggleTaxiMode(player, this.missions.state === 'active');
       }
+      // Manual roof water-cannon spray when driving a Firetruck (hold Left-Click)!
+      if (player.inVehicle.type === 'firetruck' && input.mouseDown) {
+        this.emergency.sprayFromPlayerFiretruck(player.inVehicle, dt, this.weapons);
+      }
       this.activities.handleGarageKeys(input, player);
     }
 
@@ -605,6 +644,7 @@ class Game {
       const v = this.vehicles[i];
       if (v === player.inVehicle || v.isTraffic) continue;
       if (this.police.units.some((u) => u.vehicle === v)) continue;
+      if (this.emergency.ambulanceUnit?.vehicle === v || this.emergency.fireUnit?.vehicle === v) continue;
       v.mesh.visible = true;
       v.updatePhysics(
         dt,
@@ -614,7 +654,7 @@ class Game {
       );
     }
 
-    // 6. Traffic & Police AI (signal-obeying traffic + erratic police + on-foot tackle & cuffing arrest!)
+    // 6. Traffic, Police AI & Emergency Services (SAME Ambulances + Bomberos Firetrucks!)
     this.traffic.update(dt, player, this.collisions, signalState, this.audio, this.npcManager.civilians);
     const policeStatus = this.police.update(
       dt,
@@ -625,6 +665,14 @@ class Game {
         const hit = this.weapons.fireHostile(officer, targetPlayer, this.audio);
         if (hit) this.police.notifyPoliceDamagedPlayer();
       }
+    );
+    this.emergency.update(
+      dt,
+      player,
+      this.npcManager,
+      this.weapons,
+      this.collisions,
+      (v, evt, spd) => this._handleVehicleCrash(v, evt, spd)
     );
 
     if (policeStatus.justEscaped) {
@@ -698,13 +746,19 @@ class Game {
     }
     this.city.update(dt, camTarget.x, camTarget.z, this.engine.currentRainStrength);
 
+    const emergencySirenNear =
+      (this.emergency.ambulanceUnit?.vehicle.sirenActive &&
+        Math.hypot(this.emergency.ambulanceUnit.vehicle.x - player.x, this.emergency.ambulanceUnit.vehicle.z - player.z) < 85) ||
+      (this.emergency.fireUnit?.vehicle.sirenActive &&
+        Math.hypot(this.emergency.fireUnit.vehicle.x - player.x, this.emergency.fireUnit.vehicle.z - player.z) < 95);
+
     this.audio.updateContinuous(
       dt,
       !!player.inVehicle,
       player.inVehicle ? player.inVehicle.speed : 0,
       player.inVehicle ? player.inVehicle.isDrifting : false,
       player.inVehicle ? player.inVehicle.isNitroActive : false,
-      policeStatus.sirensAudible
+      policeStatus.sirensAudible || !!emergencySirenNear
     );
 
     this.hud.update(dt, {
