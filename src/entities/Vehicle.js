@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NITRO_CONFIG } from '../config/constants.js';
+import { HUMAN_GEO, HUMAN_FACES } from './CharacterMeshLib.js';
 
 /**
  * 7 High-Detail Sculpted Argentine Vehicles (BAIRES: SIN LEY v3.0):
@@ -651,43 +652,75 @@ export class Vehicle {
   }
 
   _buildSeatedDriver(x, y, z, isBiker = false) {
+    // True 1:1 human-scale sculpted driver/biker using CharacterMeshLib (zero ugly stubby blocks!)
     const dg = new THREE.Group();
-    dg.position.set(x, y, z);
+    dg.position.set(x, isBiker ? 0.84 : y - 0.34, z);
+    if (!isBiker) dg.scale.setScalar(0.88);
 
     const torsoMat = this.isPolice ? DRIVER_COP_MAT : DRIVER_CIV_MAT;
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.42, 10), torsoMat);
-    torso.scale.set(1.1, 1, 0.72);
-    torso.position.y = 0.24;
-    if (isBiker) torso.rotation.x = 0.26;
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e2836, roughness: 0.85 });
+    const bootMat = new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.78 });
+
+    const upper = new THREE.Group();
+    if (isBiker) upper.rotation.x = 0.28;
+    dg.add(upper);
+
+    const torso = new THREE.Mesh(HUMAN_GEO.maleTorso, torsoMat);
+    torso.castShadow = true;
     this.driverTorso = torso;
+    upper.add(torso);
 
-    const head = new THREE.Mesh(
-      new THREE.SphereGeometry(0.135, 12, 10),
-      isBiker ? HELMET_MAT : DRIVER_SKIN_MAT
-    );
-    head.position.set(0, 0.54, isBiker ? 0.07 : 0);
+    const neck = new THREE.Mesh(HUMAN_GEO.neck, DRIVER_SKIN_MAT);
+    neck.position.y = 0.71;
+    const head = new THREE.Mesh(HUMAN_GEO.head, HUMAN_FACES.maleYoung[0]);
+    head.position.y = 0.87;
+    upper.add(neck, head);
 
-    dg.add(torso, head);
     if (!isBiker) {
-      const hair = new THREE.Mesh(
-        new THREE.SphereGeometry(0.14, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
-        DRIVER_HAIR_MAT
-      );
-      hair.position.set(0, 0.56, -0.01);
-      dg.add(hair);
+      const hair = new THREE.Mesh(HUMAN_GEO.hairShort, DRIVER_HAIR_MAT);
+      hair.position.set(0, 0.885, -0.01);
+      upper.add(hair);
     } else {
-      // Visor + biker arms reaching handlebars + knees gripping tank
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 0.08), CLEAR_GLASS_MAT);
-      visor.position.set(0, 0.54, 0.18);
-      dg.add(visor);
+      // Sleek rounded motorcycle helmet + dark curved visor at true head scale!
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.162, 16, 12), HELMET_MAT);
+      helmet.scale.set(0.95, 1.04, 1.04);
+      helmet.position.set(0, 0.88, -0.005);
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.158, 0.158, 0.095, 14, 1, true, -0.95, 1.9),
+        CLEAR_GLASS_MAT
+      );
+      visor.position.set(0, 0.885, 0.015);
+      upper.add(helmet, visor);
+
+      // True 2-segment biker arms gripping handlebars + straddling legs on footpegs!
       for (const side of [-1, 1]) {
-        const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.34, 5, 8), torsoMat);
-        arm.position.set(side * 0.22, 0.36, 0.22);
-        arm.rotation.x = -1.05;
-        const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.34, 5, 8), DARK_TRIM_MAT);
-        leg.position.set(side * 0.18, -0.04, 0.12);
-        leg.rotation.x = -0.38;
-        dg.add(arm, leg);
+        const sh = new THREE.Group();
+        sh.position.set(side * 0.22, 0.55, 0);
+        sh.rotation.set(-1.14, 0, side * 0.08);
+        const uArm = new THREE.Mesh(HUMAN_GEO.upperArm, torsoMat);
+        const elbow = new THREE.Group();
+        elbow.position.y = -0.27;
+        elbow.rotation.x = -0.28;
+        const lArm = new THREE.Mesh(HUMAN_GEO.forearm, torsoMat);
+        const hand = new THREE.Mesh(HUMAN_GEO.hand, DRIVER_SKIN_MAT);
+        hand.position.y = -0.27;
+        elbow.add(lArm, hand);
+        sh.add(uArm, elbow);
+        upper.add(sh);
+
+        const hip = new THREE.Group();
+        hip.position.set(side * 0.12, 0.06, 0.02);
+        hip.rotation.set(-0.56, 0, side * 0.24);
+        const thigh = new THREE.Mesh(HUMAN_GEO.thigh, pantsMat);
+        const knee = new THREE.Group();
+        knee.position.y = -0.41;
+        knee.rotation.x = 1.04;
+        const calf = new THREE.Mesh(HUMAN_GEO.calf, pantsMat);
+        const shoe = new THREE.Mesh(HUMAN_GEO.shoe, bootMat);
+        shoe.position.set(0, -0.405, 0.055);
+        knee.add(calf, shoe);
+        hip.add(thigh, knee);
+        dg.add(hip);
       }
     }
 
@@ -1872,9 +1905,12 @@ export class Vehicle {
       }
     }
 
-    // Show visible seated driver inside cabin (or on motorcycle) whenever driven by Player, Traffic, Police or mid-jack!
+    // Show visible seated NPC driver (on motos, when the Player drives we mount the REAL Player mesh directly!)
     if (this.driverMesh) {
-      const occupied = !this.riderEjected && !!(this.driver || this.isTraffic || this.sirenActive || this.beingJacked);
+      const occupied =
+        !this.riderEjected &&
+        !(this.isMoto && this.driver) &&
+        !!(this.driver || this.isTraffic || this.sirenActive || this.beingJacked);
       this.driverMesh.visible = occupied;
       if (occupied && this.driverTorso) {
         this.driverTorso.material = this.driver
@@ -1883,9 +1919,8 @@ export class Vehicle {
             ? DRIVER_COP_MAT
             : DRIVER_CIV_MAT;
       }
-      // Moto rider tucks forward at high speed / nitro!
       if (occupied && this.isMoto) {
-        const tuck = Math.min(0.32, Math.abs(this.speed) * 0.011 + (this.isNitroActive ? 0.14 : 0));
+        const tuck = Math.min(0.24, Math.abs(this.speed) * 0.008);
         this.driverMesh.rotation.x = tuck;
       }
     }

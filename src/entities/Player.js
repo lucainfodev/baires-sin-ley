@@ -58,6 +58,7 @@ export class Player {
     this.knockdownSpinSide = 1;
     this.prevYaw = 0;
     this.turnBank = 0;
+    this.currentWeaponId = 'pistol';
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
@@ -73,6 +74,7 @@ export class Player {
     );
     shadowDisc.rotation.x = -Math.PI / 2;
     shadowDisc.position.y = 0.03;
+    this.shadowDisc = shadowDisc;
     root.add(shadowDisc);
 
     // Body pivot allows smooth forward roll & knockdown tilt without tipping the shadow disc
@@ -406,11 +408,66 @@ export class Player {
   }
 
   setWeaponVisual(weaponId) {
-    this.pistolMesh.visible = weaponId === 'pistol';
-    this.smgMesh.visible = weaponId === 'smg';
-    if (this.shotgunMesh) this.shotgunMesh.visible = weaponId === 'shotgun';
-    if (this.falMesh) this.falMesh.visible = weaponId === 'fal';
-    if (this.molotovMesh) this.molotovMesh.visible = weaponId === 'molotov';
+    this.currentWeaponId = weaponId;
+    const hideAll = !!(this.inVehicle && this.inVehicle.isMoto);
+    this.pistolMesh.visible = !hideAll && weaponId === 'pistol';
+    this.smgMesh.visible = !hideAll && weaponId === 'smg';
+    if (this.shotgunMesh) this.shotgunMesh.visible = !hideAll && weaponId === 'shotgun';
+    if (this.falMesh) this.falMesh.visible = !hideAll && weaponId === 'fal';
+    if (this.molotovMesh) this.molotovMesh.visible = !hideAll && weaponId === 'molotov';
+  }
+
+  _detachFromVehicleMesh() {
+    if (this.mesh.parent !== this.scene) {
+      this.scene.add(this.mesh);
+    }
+    this.mesh.rotation.set(0, this.yaw, 0);
+    if (this.shadowDisc) this.shadowDisc.visible = true;
+    this.leftLeg.rotation.set(0, 0, 0);
+    this.rightLeg.rotation.set(0, 0, 0);
+    this.leftKnee.rotation.set(0, 0, 0);
+    this.rightKnee.rotation.set(0, 0, 0);
+    this.leftArm.rotation.set(0, 0, 0);
+    this.rightArm.rotation.set(0, 0, 0);
+    this.leftForearm.rotation.set(0, 0, 0);
+    this.rightForearm.rotation.set(0, 0, 0);
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.upperBody.rotation.set(0, 0, 0);
+    this.headGroup.rotation.set(0, 0, 0);
+    this.setWeaponVisual(this.currentWeaponId);
+  }
+
+  _updateMotoRiderPose(dt, v) {
+    const rate = Math.min(1, dt * 14);
+    const spd = Math.abs(v.speed || 0);
+    const tuck = Math.min(0.26, spd * 0.009 + (v.isNitroActive ? 0.14 : 0));
+    const steer = v.steerVisual || 0;
+
+    // Exact saddle fit on the Moto Urbana 150cc bodyPivot (pelvis seated right on leather saddle!)
+    this.mesh.position.set(0, 0.04, -0.25);
+    this.mesh.rotation.set(0, 0, 0);
+    this.bodyPivot.position.set(0, -0.1, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
+
+    // Lean torso forward over tank & look cleanly into turns!
+    this.upperBody.position.y = 0.94;
+    this.upperBody.rotation.x += (0.28 + tuck - this.upperBody.rotation.x) * rate;
+    this.upperBody.rotation.y += (-steer * 0.14 - this.upperBody.rotation.y) * rate;
+    this.headGroup.rotation.x += (-0.18 - tuck * 0.65 - this.headGroup.rotation.x) * rate;
+    this.headGroup.rotation.y += (-steer * 0.34 - this.headGroup.rotation.y) * rate;
+
+    // Straddle fuel tank with jeans & plant both leather boots cleanly on footpegs!
+    this.leftLeg.rotation.set(-0.56, 0, -0.24);
+    this.rightLeg.rotation.set(-0.56, 0, 0.24);
+    this.leftKnee.rotation.set(1.06, 0, 0);
+    this.rightKnee.rotation.set(1.06, 0, 0);
+
+    // Both leather-jacketed arms reach forward gripping the turning chrome handlebars!
+    this.leftArm.rotation.set(-1.18 - steer * 0.18 - tuck * 0.22, 0, -0.08);
+    this.rightArm.rotation.set(-1.18 + steer * 0.18 - tuck * 0.22, 0, 0.08);
+    this.leftForearm.rotation.set(-0.24, 0, 0);
+    this.rightForearm.rotation.set(-0.24, 0, 0);
   }
 
   cycleOutfit() {
@@ -456,7 +513,17 @@ export class Player {
     this.bodyPivot.rotation.set(0, 0, 0);
     this.rightLeg.rotation.set(0, 0, 0);
     this.leftLeg.rotation.set(0, 0, 0);
-    this.mesh.visible = false;
+    if (vehicle.isMoto && vehicle.bodyPivot) {
+      // Mount the REAL Player character directly onto the motorcycle saddle (1:1 scale, zero dummy swap!)
+      vehicle.bodyPivot.add(this.mesh);
+      this.mesh.visible = true;
+      if (this.shadowDisc) this.shadowDisc.visible = false;
+      this.setWeaponVisual(this.currentWeaponId);
+      this._updateMotoRiderPose(1.0, vehicle);
+    } else {
+      this._detachFromVehicleMesh();
+      this.mesh.visible = false;
+    }
   }
 
   /**
@@ -520,6 +587,7 @@ export class Player {
     v.driver = null;
     this.inVehicle = null;
     this.hitVehicleCooldown = 1.1;
+    this._detachFromVehicleMesh();
 
     const seatOff = v.isMoto ? 0 : v.halfW * 0.25;
     const seatX = v.x + Math.cos(v.yaw) * seatOff;
@@ -871,6 +939,7 @@ export class Player {
     const v = this.inVehicle;
     v.driver = null;
     this.inVehicle = null;
+    this._detachFromVehicleMesh();
 
     const leftX = v.x + Math.cos(v.yaw) * (v.halfW + 1.2);
     const leftZ = v.z - Math.sin(v.yaw) * (v.halfW + 1.2);
@@ -946,10 +1015,7 @@ export class Player {
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
     this.hitFlinchTimer = 0;
-    this.bodyPivot.position.set(0, 0, 0);
-    this.bodyPivot.rotation.set(0, 0, 0);
-    this.leftLeg.rotation.set(0, 0, 0);
-    this.rightLeg.rotation.set(0, 0, 0);
+    this._detachFromVehicleMesh();
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
   }
@@ -969,6 +1035,7 @@ export class Player {
     this.isAiming = false;
     this.isCrouching = false;
     this.dodgeTimer = 0;
+    this._detachFromVehicleMesh();
 
     let lx = meta?.launchVx ?? Math.sin(moto.yaw) * Math.max(9, impactSpeed);
     let lz = meta?.launchVz ?? Math.cos(moto.yaw) * Math.max(9, impactSpeed);
@@ -1070,6 +1137,9 @@ export class Player {
       this.z = this.inVehicle.z;
       this.y = 0.8;
       this.yaw = this.inVehicle.yaw;
+      if (this.inVehicle.isMoto) {
+        this._updateMotoRiderPose(dt, this.inVehicle);
+      }
       return;
     }
 
