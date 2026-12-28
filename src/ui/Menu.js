@@ -179,8 +179,11 @@ export class Menu {
           <div class="ctrl-row"><kbd>W A S D</kbd><span>Caminar / Moverse</span></div>
           <div class="ctrl-row"><kbd>SHIFT</kbd><span>Correr</span></div>
           <div class="ctrl-row"><kbd>ESPACIO</kbd><span>Saltar</span></div>
-          <div class="ctrl-row"><kbd>C / CTRL</kbd><span>Esquive / Rolido rápido</span></div>
+          <div class="ctrl-row"><kbd>C</kbd><span>Esquive / Rolido rápido</span></div>
+          <div class="ctrl-row"><kbd>CTRL</kbd><span>Agacharse / Cobertura</span></div>
+          <div class="ctrl-row"><kbd>CLICK DER</kbd><span>Apuntar sobre el hombro (ADS)</span></div>
           <div class="ctrl-row"><kbd>CLICK IZQ</kbd><span>Disparar</span></div>
+          <div class="ctrl-row"><kbd>R</kbd><span>Recargar arma</span></div>
           <div class="ctrl-row"><kbd>1 / 2 / 3</kbd><span>9mm · Subfusil · Escopeta</span></div>
           <div class="ctrl-row"><kbd>MOUSE · Q / Z</kbd><span>Girar cámara</span></div>
         </div>

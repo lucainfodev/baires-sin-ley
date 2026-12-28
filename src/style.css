@@ -512,10 +512,11 @@ button:focus-visible {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   transform: translate(-50%, -50%);
   display: none;
+  transition: opacity 0.1s;
 }
 
 .hud-crosshair.visible {
@@ -526,21 +527,101 @@ button:focus-visible {
 .hud-crosshair::after {
   content: '';
   position: absolute;
-  background: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+.hud-crosshair.ads::before,
+.hud-crosshair.ads::after {
+  background: var(--noir-amber);
 }
 
 .hud-crosshair::before {
-  top: 8px;
+  top: 10px;
   left: 0;
-  width: 18px;
+  width: 22px;
   height: 2px;
 }
 
 .hud-crosshair::after {
-  left: 8px;
+  left: 10px;
   top: 0;
   width: 2px;
-  height: 18px;
+  height: 22px;
+}
+
+.ch-hitmarker {
+  position: absolute;
+  inset: -4px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ch-hitmarker.visible {
+  opacity: 1;
+}
+
+.ch-hitmarker::before,
+.ch-hitmarker::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 4px #000;
+}
+
+.ch-hitmarker.kill::before,
+.ch-hitmarker.kill::after {
+  background: #ff3b3b;
+}
+
+.ch-hitmarker::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.ch-hitmarker::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.hud-arrest-bar {
+  position: absolute;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 300px;
+  background: rgba(8, 10, 16, 0.92);
+  border: 1px solid #3f96eb;
+  padding: 9px 14px;
+  text-align: center;
+  display: none;
+}
+
+.hud-arrest-bar.visible {
+  display: block;
+}
+
+.hud-arrest-label {
+  font-family: "Bebas Neue", Arial, sans-serif;
+  font-size: 20px;
+  letter-spacing: 2px;
+  color: #6ab8ff;
+}
+
+.hud-arrest-track {
+  margin-top: 5px;
+  width: 100%;
+  height: 8px;
+  background: #141922;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.hud-arrest-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #3f96eb 0%, #ff4040 100%);
 }
 
 .hud-interact-prompt {

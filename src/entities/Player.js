@@ -36,13 +36,17 @@ export class Player {
     this.aimTimer = 0;
     this.damageFlash = 0;
 
-    // Dodge roll & vehicle impact knockdown states
+    // Dodge roll, crouch cover, ADS aiming, recoil & reload animation states
     this.dodgeTimer = 0;
     this.dodgeCooldown = 0;
     this.dodgeDirX = 0;
     this.dodgeDirZ = 1;
     this.knockdownTimer = 0;
     this.hitVehicleCooldown = 0;
+    this.isAiming = false;
+    this.isCrouching = false;
+    this.recoilKick = 0;
+    this.reloadAnimTimer = 0;
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
@@ -466,6 +470,10 @@ export class Player {
     this.dodgeCooldown = 0;
     this.knockdownTimer = 0;
     this.hitVehicleCooldown = 0;
+    this.isAiming = false;
+    this.isCrouching = false;
+    this.recoilKick = 0;
+    this.reloadAnimTimer = 0;
     this.bodyPivot.rotation.set(0, 0, 0);
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
@@ -515,15 +523,26 @@ export class Player {
     if (this.aimTimer > 0) this.aimTimer = Math.max(0, this.aimTimer - dt);
     if (this.dodgeCooldown > 0) this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
     if (this.hitVehicleCooldown > 0) this.hitVehicleCooldown = Math.max(0, this.hitVehicleCooldown - dt);
+    if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 7.5);
+    if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
 
     if (!this.alive) return;
 
     if (this.inVehicle) {
+      this.isAiming = false;
+      this.isCrouching = false;
       this.x = this.inVehicle.x;
       this.z = this.inVehicle.z;
       this.y = 0.8;
       this.yaw = this.inVehicle.yaw;
       return;
+    }
+
+    // ADS (Right-Click) & Tactical Crouch Cover (Left Ctrl)
+    this.isAiming = !!(input.rightMouseDown && this.knockdownTimer <= 0 && this.dodgeTimer <= 0);
+    if (this.isAiming) this.aimTimer = Math.max(this.aimTimer, 0.15);
+    if (this.knockdownTimer <= 0 && this.dodgeTimer <= 0 && input.wasPressed('ControlLeft')) {
+      this.isCrouching = !this.isCrouching;
     }
 
     // Gather directional input relative to camera
@@ -549,16 +568,17 @@ export class Player {
       moveZ = fwdZ * nf + rgtZ * nr;
     }
 
-    // Combat Dodge Roll (C or Left Ctrl) — great for dodging pursuing police cars!
+    // Combat Dodge Roll (Key C) — bursts out of crouch & dodges bullets/patrol cars!
     if (
       this.knockdownTimer <= 0 &&
       this.dodgeTimer <= 0 &&
       this.dodgeCooldown <= 0 &&
       this.grounded &&
-      (input.wasPressed('KeyC') || input.wasPressed('ControlLeft'))
+      input.wasPressed('KeyC')
     ) {
+      this.isCrouching = false;
       this.dodgeTimer = 0.36;
-      this.dodgeCooldown = 1.05;
+      this.dodgeCooldown = 1.0;
       if (hasInput) {
         this.dodgeDirX = moveX;
         this.dodgeDirZ = moveZ;
@@ -567,13 +587,13 @@ export class Player {
         this.dodgeDirZ = Math.cos(this.yaw);
       }
       this.yaw = Math.atan2(this.dodgeDirX, this.dodgeDirZ);
-      this.vx = this.dodgeDirX * 14.2;
-      this.vz = this.dodgeDirZ * 14.2;
-      this.vy = 2.8;
+      this.vx = this.dodgeDirX * 14.5;
+      this.vz = this.dodgeDirZ * 14.5;
+      this.vy = 2.9;
       this.grounded = false;
     }
 
-    // Horizontal Velocity Physics (Knockdown vs Dodge vs Smooth Ground/Air Inertia)
+    // Horizontal Velocity Physics (Knockdown vs Dodge vs Crisp Ground/Air/Crouch/ADS Strafe)
     if (this.knockdownTimer > 0) {
       this.knockdownTimer = Math.max(0, this.knockdownTimer - dt);
       const drag = this.grounded ? 7.5 : 1.8;
@@ -581,44 +601,54 @@ export class Player {
       this.vz *= Math.exp(-drag * dt);
       this.isMoving = false;
       this.isSprinting = false;
+      this.isCrouching = false;
     } else if (this.dodgeTimer > 0) {
       this.dodgeTimer = Math.max(0, this.dodgeTimer - dt);
-      this.vx = this.dodgeDirX * 13.6;
-      this.vz = this.dodgeDirZ * 13.6;
+      this.vx = this.dodgeDirX * 13.8;
+      this.vz = this.dodgeDirZ * 13.8;
       this.isMoving = true;
       this.isSprinting = true;
     } else {
-      this.isSprinting = hasInput && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
-      const maxSpd = this.isSprinting ? 11.4 : 6.7;
+      const wantsSprint = hasInput && !this.isAiming && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
+      if (wantsSprint) this.isCrouching = false;
+      this.isSprinting = wantsSprint;
+
+      const maxSpd = this.isCrouching
+        ? 3.8
+        : this.isAiming
+          ? 4.6
+          : this.isSprinting
+            ? 11.6
+            : 6.9;
       const targetVx = hasInput ? moveX * maxSpd : 0;
       const targetVz = hasInput ? moveZ * maxSpd : 0;
 
-      const accelRate = this.grounded ? (hasInput ? 44 : 32) : 13;
+      // Crisp ground response for agile GTA/TPS footwork
+      const accelRate = this.grounded ? (hasInput ? 54 : 38) : 15;
       const step = Math.min(1, accelRate * dt);
       this.vx += (targetVx - this.vx) * step;
       this.vz += (targetVz - this.vz) * step;
 
       const curSpeed = Math.hypot(this.vx, this.vz);
-      this.isMoving = curSpeed > 0.45;
+      this.isMoving = curSpeed > 0.4;
 
-      // Smooth rotation toward movement or weapon aim
-      if (this.aimTimer > 0) {
+      if (this.isAiming || this.aimTimer > 0) {
         const targetYaw = camYaw + Math.PI;
         let diff = targetYaw - this.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.yaw += diff * Math.min(1, dt * 18);
+        this.yaw += diff * Math.min(1, dt * 20);
       } else if (hasInput) {
         const targetYaw = Math.atan2(moveX, moveZ);
         let diff = targetYaw - this.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.yaw += diff * Math.min(1, dt * 15);
+        this.yaw += diff * Math.min(1, dt * 16);
       }
 
-      // Crisp Jump
       if (this.grounded && input.wasPressed('Space')) {
-        this.vy = 8.1;
+        this.isCrouching = false;
+        this.vy = 8.2;
         this.grounded = false;
       }
     }
@@ -727,34 +757,44 @@ export class Player {
       this.rightKnee.rotation.x = 1.1;
     } else {
       this.bodyPivot.rotation.x *= Math.exp(-16 * dt);
+      const targetPivotY = this.isCrouching ? -0.26 : 0;
+      this.bodyPivot.position.y += (targetPivotY - this.bodyPivot.position.y) * lerpRate;
+      const recoil = this.recoilKick * 0.34;
+      const aimingNow = this.isAiming || this.aimTimer > 0;
 
       if (!this.grounded) {
-        // Mid-air jump pose
         this.leftLeg.rotation.x += (-0.42 - this.leftLeg.rotation.x) * lerpRate;
         this.rightLeg.rotation.x += (0.28 - this.rightLeg.rotation.x) * lerpRate;
         this.leftKnee.rotation.x += (0.72 - this.leftKnee.rotation.x) * lerpRate;
         this.rightKnee.rotation.x += (0.45 - this.rightKnee.rotation.x) * lerpRate;
         this.leftArm.rotation.x += (-0.55 - this.leftArm.rotation.x) * lerpRate;
-        this.rightArm.rotation.x += (this.aimTimer > 0 ? -1.42 : -0.55 - this.rightArm.rotation.x) * lerpRate;
+        this.rightArm.rotation.x += ((aimingNow ? -1.42 : -0.55) - this.rightArm.rotation.x) * lerpRate;
       } else if (this.isMoving) {
-        const strideFreq = 7.0 + speedMag * 0.62;
+        const strideFreq = 7.2 + speedMag * 0.62;
         this.walkCycle += dt * strideFreq;
         const s = Math.sin(this.walkCycle);
         const amp = Math.min(0.76, 0.25 + speedMag * 0.046);
+        const crouchBend = this.isCrouching ? 0.45 : 0;
 
-        this.leftLeg.rotation.x = s * amp;
-        this.rightLeg.rotation.x = -s * amp;
-        this.leftKnee.rotation.x = Math.max(0, -s * amp * 1.15);
-        this.rightKnee.rotation.x = Math.max(0, s * amp * 1.15);
+        this.leftLeg.rotation.x = s * amp - crouchBend * 0.6;
+        this.rightLeg.rotation.x = -s * amp - crouchBend * 0.6;
+        this.leftKnee.rotation.x = Math.max(crouchBend, -s * amp * 1.15 + crouchBend);
+        this.rightKnee.rotation.x = Math.max(crouchBend, s * amp * 1.15 + crouchBend);
 
-        this.upperBody.rotation.x += ((this.isSprinting ? 0.18 : 0.06) - this.upperBody.rotation.x) * lerpRate;
-        this.upperBody.position.y = 0.92 + Math.abs(Math.cos(this.walkCycle)) * (this.isSprinting ? 0.055 : 0.025);
+        const targetLean = this.isCrouching ? 0.22 : this.isSprinting ? 0.18 : 0.06;
+        this.upperBody.rotation.x += (targetLean - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.position.y = 0.94 + Math.abs(Math.cos(this.walkCycle)) * (this.isSprinting ? 0.055 : 0.025);
 
-        if (this.aimTimer > 0) {
-          this.rightArm.rotation.x += (-1.42 - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.12 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-0.85 - this.leftArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
+        if (this.reloadAnimTimer > 0) {
+          this.rightArm.rotation.x += (-0.95 - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.55 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-1.05 - this.leftArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.85 - this.leftForearm.rotation.x) * lerpRate;
+        } else if (aimingNow) {
+          this.rightArm.rotation.x += (-1.45 - recoil - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.08 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-1.12 - this.leftArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.52 - this.leftForearm.rotation.x) * lerpRate;
         } else {
           this.leftArm.rotation.x = -s * amp * 0.85;
           this.rightArm.rotation.x = s * amp * 0.85;
@@ -763,18 +803,25 @@ export class Player {
         }
       } else {
         const breath = Math.sin(this.idleTime * 2.4) * 0.015;
-        this.upperBody.position.y = 0.92 + breath;
-        this.upperBody.rotation.x += (0 - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.position.y = 0.94 + breath;
+        this.upperBody.rotation.x += ((this.isCrouching ? 0.2 : 0) - this.upperBody.rotation.x) * lerpRate;
 
-        this.leftLeg.rotation.x *= 0.82;
-        this.rightLeg.rotation.x *= 0.82;
-        this.leftKnee.rotation.x *= 0.82;
-        this.rightKnee.rotation.x *= 0.82;
+        const targetHip = this.isCrouching ? -0.45 : 0;
+        const targetKnee = this.isCrouching ? 0.92 : 0;
+        this.leftLeg.rotation.x += (targetHip - this.leftLeg.rotation.x) * lerpRate;
+        this.rightLeg.rotation.x += (targetHip - this.rightLeg.rotation.x) * lerpRate;
+        this.leftKnee.rotation.x += (targetKnee - this.leftKnee.rotation.x) * lerpRate;
+        this.rightKnee.rotation.x += (targetKnee - this.rightKnee.rotation.x) * lerpRate;
 
-        if (this.aimTimer > 0) {
-          this.rightArm.rotation.x += (-1.48 - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.08 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-1.1 - this.leftArm.rotation.x) * lerpRate;
+        if (this.reloadAnimTimer > 0) {
+          this.rightArm.rotation.x += (-0.95 - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.55 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-1.05 - this.leftArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.85 - this.leftForearm.rotation.x) * lerpRate;
+        } else if (aimingNow) {
+          this.rightArm.rotation.x += (-1.48 - recoil - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.06 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-1.14 - this.leftArm.rotation.x) * lerpRate;
           this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
         } else {
           this.leftArm.rotation.x += (0.04 - this.leftArm.rotation.x) * lerpRate;
@@ -794,7 +841,7 @@ export class Player {
     const cosY = Math.cos(this.yaw);
     return new THREE.Vector3(
       this.x + sinY * 0.85 + cosY * 0.32,
-      this.y + 1.48,
+      this.y + (this.isCrouching ? 1.18 : 1.48),
       this.z + cosY * 0.85 - sinY * 0.32
     );
   }

@@ -290,6 +290,14 @@ export class AudioManager {
     src.stop(now + 0.48);
   }
 
+  playReload() {
+    if (!this.unlocked || !this.ctx) return;
+    // Magazine release click + metallic slide rack
+    this.playBeep(320, 0.06);
+    setTimeout(() => this.playBeep(480, 0.06), 340);
+    setTimeout(() => this.playBeep(720, 0.08), 640);
+  }
+
   playPickup() {
     if (!this.unlocked || !this.ctx) return;
     this.playBeep(660, 0.1);

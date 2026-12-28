@@ -209,6 +209,7 @@ class Game {
       this.interiors.exitVenue(this.player);
     }
     this.police.reset();
+    this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
     this.engine.camYaw = 0;
@@ -268,6 +269,7 @@ class Game {
       this.interiors.exitVenue(this.player);
     }
     this.police.reset();
+    this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
     this.city.forceLoadAround(this.player.x, this.player.z);
@@ -425,29 +427,44 @@ class Game {
       this.activities.handleGarageKeys(input, player);
     }
 
-    // 4. Player Shooting
+    // 4. Player Reload (R on foot) & Shooting (Left Click, with Right-Click ADS & Ctrl Crouch bonuses!)
     if (!player.inVehicle && player.alive) {
+      if (input.wasPressed('KeyR')) {
+        this.weapons.startReload(player, this.audio);
+      }
       const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
       if (wantsShoot) {
-        const allNpcs = this.npcManager.getAllLivingNPCs();
+        const allActors = [
+          ...this.npcManager.getAllLivingNPCs(),
+          ...this.police.getLivingOfficers()
+        ];
         const fired = this.weapons.firePlayer(
           player,
           this.engine.camera,
           this.collisions,
-          allNpcs,
+          allActors,
           this.vehicles,
           this.audio,
+          player.isAiming,
+          player.isCrouching,
           (hitType, target, _pt, dmg) => {
             this.npcManager.alertPanic(player.x, player.z, 42);
-            if (hitType === 'npc' && target) {
+            if (hitType === 'police_officer' && target) {
+              const killed = target.takeDamage(dmg);
+              if (killed) this.police.addCrime(1);
+              return { killed };
+            } else if (hitType === 'npc' && target) {
               const killed = target.takeDamage(dmg);
               if (!target.isHostile && killed) this.police.addCrime(1);
+              return { killed };
             } else if (hitType === 'vehicle' && target) {
               target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'));
               if (target.isPolice) this.police.addCrime(1);
+              return { killed: target.exploded };
             } else if (this.police.isAnyPoliceNear(player.x, player.z, 48)) {
               this.police.addCrime(1);
             }
+            return null;
           }
         );
         if (fired) {
@@ -489,10 +506,14 @@ class Game {
       );
     }
 
-    // 6. Traffic & Police AI
+    // 6. Traffic & Police AI (motorized + on-foot officers who chase, shoot & arrest!)
     this.traffic.update(dt, player, this.collisions, this.city.getSignalAxisState(), this.audio);
-    const policeStatus = this.police.update(dt, player, this.collisions, (v, evt, spd) =>
-      this._handleVehicleCrash(v, evt, spd)
+    const policeStatus = this.police.update(
+      dt,
+      player,
+      this.collisions,
+      (v, evt, spd) => this._handleVehicleCrash(v, evt, spd),
+      (officer, targetPlayer) => this.weapons.fireHostile(officer, targetPlayer, this.audio)
     );
 
     // 7. Exact 2D OBB SAT Vehicle-vs-Vehicle Collisions (2 solver iterations for rock-solid pileups!)

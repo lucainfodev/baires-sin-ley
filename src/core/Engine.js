@@ -388,8 +388,8 @@ export class Engine {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
     } else {
-      // Gentle auto-follow camera nudge when running sideways on foot without mouse input
-      if (Math.abs(mouseDelta.x) < 0.01 && target.isMoving && !target.aimTimer) {
+      // Gentle auto-follow camera nudge when running sideways on foot without mouse/ADS
+      if (Math.abs(mouseDelta.x) < 0.01 && target.isMoving && !target.isAiming && !target.aimTimer) {
         let strafeInput = 0;
         if (input.isDown('KeyD') || input.isDown('ArrowRight')) strafeInput += 1;
         if (input.isDown('KeyA') || input.isDown('ArrowLeft')) strafeInput -= 1;
@@ -397,20 +397,26 @@ export class Engine {
           this.camYaw -= strafeInput * dt * 1.15;
         }
       }
-      const targetFov = 60;
+      // Smooth ADS zoom FOV (Right-Click aiming over the shoulder!)
+      const targetFov = target.isAiming ? 46 : 60;
       if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 10);
         this.camera.updateProjectionMatrix();
       }
     }
 
     const isBus = isDriving && target.type === 'colectivo';
-    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isDriving ? 10.2 : 5.4;
-    const height = isIndoors ? 1.05 : isBus ? 5.2 : isDriving ? 3.8 : 2.25;
-    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isDriving ? 1.5 : 1.65;
+    const isAds = !isDriving && !isIndoors && !!target.isAiming;
+    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isDriving ? 10.2 : isAds ? 3.5 : 5.4;
+    const height = isIndoors ? 1.05 : isBus ? 5.2 : isDriving ? 3.8 : isAds ? 1.15 : 2.25;
+    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isDriving ? 1.5 : target.isCrouching ? 1.25 : 1.65;
 
-    const pivotX = target.x;
-    const pivotZ = target.z;
+    // Over-the-right-shoulder lateral offset during ADS aiming!
+    const shoulderOffset = isAds ? 0.68 : 0;
+    const rightX = Math.cos(this.camYaw);
+    const rightZ = -Math.sin(this.camYaw);
+    const pivotX = target.x + rightX * shoulderOffset;
+    const pivotZ = target.z + rightZ * shoulderOffset;
 
     const horizDist = dist * Math.cos(this.camPitch);
     const idealX = pivotX + Math.sin(this.camYaw) * horizDist;

@@ -64,7 +64,7 @@ export class HUD {
           </div>
         </div>
         <div class="hud-controls-hint">
-          <b>WASD</b> Mover/Manejar · <b>SHIFT</b> Correr/Nitro · <b>ESPACIO</b> Saltar/Derrape · <b>C</b> Esquivar · <b>F/E</b> Auto · <b>R</b> Radio · <b>H</b> Bocina · <b>T</b> Taxi · <b>M</b> Mute
+          <b>WASD</b> Mover · <b>SHIFT</b> Correr/Nitro · <b>CTRL</b> Agacharse · <b>C</b> Esquivar · <b>CLICK DER</b> Apuntar · <b>R</b> Recargar/Radio · <b>F/E</b> Auto/Entrar
         </div>
       </div>
 
@@ -117,7 +117,13 @@ export class HUD {
         <div class="hud-veh-hp-track"><div class="hud-veh-nitro-fill" id="hud-veh-nitro"></div></div>
       </div>
 
-      <div class="hud-crosshair" id="hud-crosshair"></div>
+      <div class="hud-crosshair" id="hud-crosshair">
+        <div class="ch-hitmarker" id="hud-hitmarker"></div>
+      </div>
+      <div class="hud-arrest-bar" id="hud-arrest-bar">
+        <div class="hud-arrest-label">¡ALTO! POLICÍA — ARRESTANDO...</div>
+        <div class="hud-arrest-track"><div class="hud-arrest-fill" id="hud-arrest-fill"></div></div>
+      </div>
       <div class="hud-interact-prompt" id="hud-interact"></div>
       <div class="hud-subtitle" id="hud-subtitle"></div>
 
@@ -154,6 +160,9 @@ export class HUD {
     this.elVehHp = this.wrapper.querySelector('#hud-veh-hp');
     this.elVehNitro = this.wrapper.querySelector('#hud-veh-nitro');
     this.elCrosshair = this.wrapper.querySelector('#hud-crosshair');
+    this.elHitmarker = this.wrapper.querySelector('#hud-hitmarker');
+    this.elArrestBar = this.wrapper.querySelector('#hud-arrest-bar');
+    this.elArrestFill = this.wrapper.querySelector('#hud-arrest-fill');
     this.elInteract = this.wrapper.querySelector('#hud-interact');
     this.elSubtitle = this.wrapper.querySelector('#hud-subtitle');
     this.elBanner = this.wrapper.querySelector('#hud-banner');
@@ -310,8 +319,28 @@ export class HUD {
 
     this.elDamage.style.opacity = String(player.damageFlash * 0.85);
     this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
-    this._setTextIfChanged('wKeys', this.elWeaponAmmo, weapon.shotgunUnlocked ? '[1 / 2 / 3]' : '[1 / 2]');
-    this.elCrosshair.classList.toggle('visible', !player.inVehicle && player.alive && !interiors.isIndoors());
+    const ammoText = weapon.reloading
+      ? 'RECARGANDO...'
+      : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  ${weapon.shotgunUnlocked ? '[1-3]' : '[1-2]'}`;
+    this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
+
+    const showReticle = !player.inVehicle && player.alive && !interiors.isIndoors();
+    this.elCrosshair.classList.toggle('visible', showReticle);
+    if (showReticle) {
+      const spreadScale = (player.isAiming ? 0.72 : 1.0) + weapon.crosshairBloom * 0.65;
+      this.elCrosshair.style.transform = `translate(-50%, -50%) scale(${spreadScale.toFixed(2)})`;
+      this.elCrosshair.classList.toggle('ads', !!player.isAiming);
+      const hitVis = weapon.hitmarkerTimer > 0;
+      this.elHitmarker.classList.toggle('visible', hitVis);
+      this.elHitmarker.classList.toggle('kill', hitVis && weapon.hitmarkerKill);
+    }
+
+    // On-foot police arrest progress warning bar
+    const bustPct = Math.round((police.bustedProgress || 0) * 100);
+    this.elArrestBar.classList.toggle('visible', bustPct > 4 && !interiors.isIndoors());
+    if (bustPct > 4) {
+      this.elArrestFill.style.width = `${bustPct}%`;
+    }
 
     if (this._cache.stars !== police.wantedStars) {
       this._cache.stars = police.wantedStars;
@@ -514,6 +543,20 @@ export class HUD {
       ctx.strokeRect(vx - 6, vy - 6, 12, 12);
       ctx.fillStyle = vn.owned ? vn.mapColor : '#5cd67d';
       ctx.fillText(vn.mapIcon, vx, vy + 0.5);
+    }
+
+    // On-foot Federal Police Officers on Minimap (flashing red/blue dots)
+    const copBlink = Math.floor(performance.now() / 160) % 2 === 0;
+    for (let i = 0; i < police.officers.length; i++) {
+      const cop = police.officers[i];
+      if (!cop.alive) continue;
+      const cx = worldToMiniX(cop.x);
+      const cy = worldToMiniY(cop.z);
+      if (cx < 4 || cx > w - 4 || cy < 4 || cy > h - 4) continue;
+      ctx.fillStyle = copBlink ? '#3b9eff' : '#ff3b3b';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.6, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Hostiles
