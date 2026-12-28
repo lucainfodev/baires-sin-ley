@@ -119,6 +119,7 @@ export class NPC {
     this.ragTime = 0;
     this.ragActive = false;
     this.ragFaceUp = 1;
+    this.surviveRecoverTimer = 0;
 
     this.navState = 'sidewalk';
     this.axis = walkPlan?.axis || 'z';
@@ -434,6 +435,39 @@ export class NPC {
     return true;
   }
 
+  /**
+   * Launches an NPC flying off a crashed motorcycle with real ballistic ragdoll & speed-scaled damage!
+   * Moderate crashes leave them tumbled & injured before scrambling up to flee; brutal crashes kill them!
+   */
+  ejectFromMoto(moto, launchVx, launchVz, impactSpeed) {
+    const hSpd = Math.hypot(launchVx, launchVz);
+    const targetSpd = Math.min(22.0, Math.max(9.5, hSpd * 1.05));
+    const lx = hSpd > 0.1 ? (launchVx / hSpd) * targetSpd : Math.sin(moto.yaw) * targetSpd;
+    const lz = hSpd > 0.1 ? (launchVz / hSpd) * targetSpd : Math.cos(moto.yaw) * targetSpd;
+    const vy = Math.min(8.8, 4.6 + impactSpeed * 0.24);
+
+    this.x = moto.x + (lx / targetSpd) * 0.55;
+    this.z = moto.z + (lz / targetSpd) * 0.55;
+    this.y = 1.15;
+    this.mesh.position.set(this.x, this.y, this.z);
+
+    const dmg = Math.min(60, Math.max(18, Math.round((impactSpeed - 7.0) * 3.4)));
+    this.hp -= dmg;
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.alive = false;
+      this.deathTimer = 32;
+      this.beingTreated = false;
+      this.surviveRecoverTimer = 0;
+    } else {
+      // Survived the crash with injuries -> ragdoll flies, bounces, skids, then scrambles up to flee!
+      this.surviveRecoverTimer = 1.65;
+      this.fleeFrom(moto.x, moto.z, 9.0);
+    }
+    this._launchRagdoll(lx, vy, lz, true);
+    return !this.alive;
+  }
+
   revive() {
     this.alive = true;
     this.hp = this.isHostile ? 95 : 40;
@@ -552,6 +586,29 @@ export class NPC {
       this._updateRagdoll(dt, collisions);
       if (!this.beingTreated) {
         this.deathTimer -= dt;
+      }
+      return;
+    }
+
+    // Non-lethal moto-ejection ragdoll flight + asphalt skid + injured scramble-up!
+    if (this.surviveRecoverTimer > 0) {
+      this.surviveRecoverTimer = Math.max(0, this.surviveRecoverTimer - dt);
+      if (this.ragActive) {
+        this._updateRagdoll(dt, collisions);
+      } else {
+        const recover = Math.min(1, dt * 8);
+        this.bodyPivot.rotation.x += (0 - this.bodyPivot.rotation.x) * recover;
+        this.bodyPivot.rotation.z *= 0.85;
+        this.bodyPivot.position.y += (0 - this.bodyPivot.position.y) * recover;
+        this.y += (0.28 - this.y) * recover;
+        this.mesh.position.set(this.x, this.y, this.z);
+      }
+      if (this.surviveRecoverTimer <= 0) {
+        this.ragActive = false;
+        this.bodyPivot.rotation.set(0, 0, 0);
+        this.bodyPivot.position.set(0, 0, 0);
+        this.leftArm.rotation.set(0, 0, 0);
+        this.rightArm.rotation.set(0, 0, 0);
       }
       return;
     }
@@ -1033,6 +1090,22 @@ export class NPCManager {
       if (this.civilians[i].alive) out.push(this.civilians[i]);
     }
     return out;
+  }
+
+  /**
+   * Spawns a real ragdolling NPC ejected from an NPC traffic motorcycle during a hard collision!
+   */
+  spawnEjectedMotoRider(moto, launchVx, launchVz, impactSpeed) {
+    const plan = this._randomSidewalkPlanNear(moto.x, moto.z);
+    const rider = new NPC(this.scene, moto.x, moto.z, false, plan);
+    const killed = rider.ejectFromMoto(moto, launchVx, launchVz, impactSpeed);
+    this.civilians.push(rider);
+    // Cap total civilian pool cleanly so memory/FPS stay rock-solid
+    if (this.civilians.length > this.maxCivilians + 8) {
+      const oldest = this.civilians.shift();
+      if (oldest) oldest.dispose();
+    }
+    return { rider, killed };
   }
 
   alertPanic(srcX, srcZ, radius = 38) {

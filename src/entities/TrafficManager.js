@@ -122,14 +122,14 @@ export class TrafficManager {
     ag.turnCooldown = 2.6;
   }
 
-  update(dt, player, collisions, signalState = 'ns_green', audio = null, pedestrians = []) {
+  update(dt, player, collisions, signalState = 'ns_green', audio = null, pedestrians = [], onCrash = null) {
     const now = performance.now();
 
     for (let i = this.agents.length - 1; i >= 0; i--) {
       const ag = this.agents[i];
       const v = ag.vehicle;
 
-      if (v.driver === player || v.exploded) {
+      if (v.driver === player || v.exploded || v.riderEjected) {
         v.isTraffic = false;
         this.agents.splice(i, 1);
         continue;
@@ -290,7 +290,7 @@ export class TrafficManager {
         this._reacquireNearestLane(ag);
       }
 
-      v.updatePhysics(dt, controls, collisions);
+      v.updatePhysics(dt, controls, collisions, onCrash);
     }
   }
 

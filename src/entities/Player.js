@@ -88,8 +88,8 @@ export class Player {
     this.shirtMat = shirtMat;
     this.outfitIndex = 0;
     const jeansMat = new THREE.MeshStandardMaterial({ color: 0x2c4b68, roughness: 0.84 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd5a682, roughness: 0.7 });
-    const faceMat = HUMAN_FACES.maleStubble[0];
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd5a682, roughness: 0.64 });
+    const faceMat = HUMAN_FACES.hero;
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x171310, roughness: 0.88 });
     const beltMat = new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.6 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xbec6d2, metalness: 0.85, roughness: 0.25 });
@@ -185,37 +185,37 @@ export class Player {
     neck.position.y = 0.06;
     this.headGroup.add(neck);
 
-    const headSphere = new THREE.Mesh(HUMAN_GEO.head, faceMat);
-    headSphere.scale.setScalar(1.04);
+    const headSphere = new THREE.Mesh(HUMAN_GEO.heroHead, faceMat);
     headSphere.position.y = 0.24;
     headSphere.castShadow = true;
     this.headGroup.add(headSphere);
 
-    // 3D Nose & Ears for real humanoid silhouette
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.06, 8), skinMat);
-    nose.rotation.x = Math.PI / 2;
-    nose.position.set(0, 0.23, 0.152);
-    const earL = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), skinMat);
-    earL.scale.set(0.55, 1.2, 0.8);
-    earL.position.set(-0.135, 0.24, -0.01);
+    // Subtle organic nasal tip (blends seamlessly into heroHead's sculpted nasal bridge!) + sculpted ears
+    const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.019, 10, 8), skinMat);
+    noseTip.scale.set(0.95, 0.85, 1.35);
+    noseTip.position.set(0, 0.215, 0.148);
+    const earL = new THREE.Mesh(HUMAN_GEO.ear, skinMat);
+    earL.scale.setScalar(1.06);
+    earL.position.set(-0.132, 0.24, -0.01);
     const earR = earL.clone();
-    earR.position.x = 0.135;
-    this.headGroup.add(nose, earL, earR);
+    earR.position.x = 0.132;
+    this.headGroup.add(noseTip, earL, earR);
 
-    // Sculpted layered dark hair + swept-back pompadour wave & sideburns (matches cover art!)
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.162, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
-    hairCap.scale.set(0.92, 1.04, 1.0);
-    hairCap.position.set(0, 0.255, -0.015);
-    const hairWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.12, 6, 10), hairMat);
+    // Fuller layered dark hair + swept-back pompadour wave, temple taper & sideburns (matches cover art!)
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.156, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+    hairCap.scale.set(0.93, 1.07, 1.02);
+    hairCap.position.set(0, 0.258, -0.012);
+    const hairWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.13, 8, 12), hairMat);
     hairWave.rotation.z = Math.PI / 2;
-    hairWave.position.set(0, 0.375, 0.065);
-    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.148, 14, 10), hairMat);
-    hairBack.scale.set(0.92, 0.82, 0.72);
-    hairBack.position.set(0, 0.25, -0.065);
-    const sideburnL = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.09, 0.045), hairMat);
-    sideburnL.position.set(-0.132, 0.25, 0.025);
+    hairWave.rotation.x = -0.18;
+    hairWave.position.set(0, 0.378, 0.055);
+    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.146, 14, 10), hairMat);
+    hairBack.scale.set(0.93, 0.88, 0.76);
+    hairBack.position.set(0, 0.25, -0.064);
+    const sideburnL = new THREE.Mesh(new THREE.CapsuleGeometry(0.018, 0.085, 5, 8), hairMat);
+    sideburnL.position.set(-0.128, 0.25, 0.022);
     const sideburnR = sideburnL.clone();
-    sideburnR.position.x = 0.132;
+    sideburnR.position.x = 0.128;
     this.headGroup.add(hairCap, hairWave, hairBack, sideburnL, sideburnR);
 
     // Smooth Two-Segment Capsule Arms snugly seated into jacket shoulders + Rounded Hands
@@ -444,6 +444,7 @@ export class Player {
     this.inVehicle = vehicle;
     vehicle.driver = this;
     vehicle.setDoorOpen(0);
+    if (vehicle.isMoto) vehicle.standMotoUp();
     this.vx = 0;
     this.vz = 0;
     this.vy = 0;
@@ -462,6 +463,7 @@ export class Player {
    */
   startEnterVehicle(vehicle, onComplete = null) {
     if (this.vehicleAnim || this.inVehicle || !vehicle || vehicle.exploded) return;
+    if (vehicle.isMoto) vehicle.standMotoUp();
     this.isAiming = false;
     this.isCrouching = false;
     this.dodgeTimer = 0;
@@ -796,6 +798,58 @@ export class Player {
   }
 
   /**
+   * Violent Motorcycle Crash Ejection: launches the player flying over the handlebars
+   * into a full 3-stage ragdoll tumble & asphalt skid with speed-scaled crash damage!
+   */
+  ejectFromMoto(moto, impactSpeed, meta = null) {
+    if (!moto) return;
+    moto.driver = null;
+    moto.riderEjected = true;
+    moto.triggerLayDown(Math.random() > 0.5 ? 1 : -1, impactSpeed);
+
+    this.inVehicle = null;
+    this.vehicleAnim = null;
+    this.isAiming = false;
+    this.isCrouching = false;
+    this.dodgeTimer = 0;
+
+    let lx = meta?.launchVx ?? Math.sin(moto.yaw) * Math.max(9, impactSpeed);
+    let lz = meta?.launchVz ?? Math.cos(moto.yaw) * Math.max(9, impactSpeed);
+    const hSpd = Math.hypot(lx, lz);
+    const targetSpd = Math.min(24.0, Math.max(10.5, hSpd * 1.05));
+    if (hSpd > 0.1) {
+      lx = (lx / hSpd) * targetSpd;
+      lz = (lz / hSpd) * targetSpd;
+    } else {
+      lx = Math.sin(moto.yaw) * targetSpd;
+      lz = Math.cos(moto.yaw) * targetSpd;
+    }
+
+    // Start cleanly above the handlebars so player sails through the air!
+    this.x = moto.x + (lx / targetSpd) * 0.75;
+    this.z = moto.z + (lz / targetSpd) * 0.75;
+    this.y = 1.18;
+    this.vx = lx;
+    this.vz = lz;
+    this.vy = Math.min(9.2, 4.8 + impactSpeed * 0.24);
+    this.grounded = false;
+
+    this.yaw = Math.atan2(-lx, -lz);
+    this.knockdownTimer = 1.48;
+    this.knockdownSpinSide = Math.random() > 0.5 ? 1 : -1;
+    this.hitVehicleCooldown = 1.75;
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.mesh.visible = true;
+    this.mesh.position.set(this.x, this.y, this.z);
+    this.mesh.rotation.y = this.yaw;
+
+    // Realistic heavy crash damage scaled by impact velocity!
+    const crashDmg = Math.min(54, Math.max(16, Math.round((impactSpeed - 7.5) * 2.75)));
+    this.takeDamage(crashDmg);
+    return crashDmg;
+  }
+
+  /**
    * Called when a moving vehicle hits the player on foot -> realistic knockback + tumble + damage.
    */
   _applyVehicleKnockback(vehicle, impactSpeed, onVehicleHit) {
@@ -834,7 +888,7 @@ export class Player {
     if (onVehicleHit) onVehicleHit(vehicle, impactSpeed);
   }
 
-  update(dt, input, camYaw, collisions, vehicles, onVehicleHit = null, camPitch = 0) {
+  update(dt, input, camYaw, collisions, vehicles, onVehicleHit = null, camPitch = 0, aimPoint = null) {
     this.idleTime += dt;
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 3.5);
     if (this.aimTimer > 0) this.aimTimer = Math.max(0, this.aimTimer - dt);
@@ -957,11 +1011,18 @@ export class Player {
       this.isMoving = curSpeed > 0.4;
 
       if (this.isAiming || this.aimTimer > 0) {
-        const targetYaw = camYaw + Math.PI;
+        let targetYaw = camYaw + Math.PI;
+        if (aimPoint) {
+          const adx = aimPoint.x - this.x;
+          const adz = aimPoint.z - this.z;
+          if (adx * adx + adz * adz > 1.8) {
+            targetYaw = Math.atan2(adx, adz);
+          }
+        }
         let diff = targetYaw - this.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.yaw += diff * Math.min(1, dt * 20);
+        this.yaw += diff * Math.min(1, dt * 22);
       } else if (hasInput) {
         const targetYaw = Math.atan2(moveX, moveZ);
         let diff = targetYaw - this.yaw;

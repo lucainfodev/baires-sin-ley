@@ -371,7 +371,7 @@ class Game {
     return best;
   }
 
-  _handleVehicleCrash(vehicle, eventType, impactSpeed = 0) {
+  _handleVehicleCrash(vehicle, eventType, impactSpeed = 0, meta = null) {
     if (eventType === 'explode') {
       this.audio.playExplosion();
       this.engine.addScreenShake(1.4, 0.7);
@@ -390,16 +390,36 @@ class Game {
       } else if (dist < 8.5) {
         this.player.takeDamage(90);
       }
+    } else if (eventType === 'moto_eject' && vehicle.isMoto) {
+      if (vehicle === this.player.inVehicle) {
+        // Player violently ejected over handlebars -> flies through air, tumbles & takes crash damage!
+        this.player.ejectFromMoto(vehicle, impactSpeed, meta);
+        this.audio.playImpact(Math.max(12, impactSpeed));
+        this.engine.addScreenShake(Math.min(1.15, 0.5 + impactSpeed * 0.03), 0.42);
+        this.npcManager.alertPanic(vehicle.x, vehicle.z, 30);
+      } else if (vehicle.isTraffic && !vehicle.riderEjected) {
+        // NPC traffic moto crashed hard or rammed -> lay bike down + launch live NPC rider flying!
+        vehicle.riderEjected = true;
+        vehicle.isTraffic = false;
+        vehicle.triggerLayDown(Math.random() > 0.5 ? 1 : -1, impactSpeed);
+        const res = this.npcManager.spawnEjectedMotoRider(
+          vehicle,
+          meta?.launchVx ?? 0,
+          meta?.launchVz ?? 0,
+          impactSpeed
+        );
+        const distP = Math.hypot(vehicle.x - this.player.x, vehicle.z - this.player.z);
+        if (distP < 55) this.audio.playImpact(Math.max(9, impactSpeed));
+        if (meta?.hitter && meta.hitter === this.player.inVehicle) {
+          this.engine.addScreenShake(0.32, 0.2);
+          this.npcManager.alertPanic(vehicle.x, vehicle.z, 36);
+          if (res.killed || impactSpeed > 11) this.police.addCrime(1);
+        }
+      }
     } else if (eventType === 'impact' && vehicle === this.player.inVehicle) {
       this.audio.playImpact(impactSpeed);
-      if (impactSpeed > 13) {
-        this.engine.addScreenShake(0.42, 0.22);
-      }
-      // Hard collision on a Motorcycle throws the rider off cleanly!
-      if (vehicle.isMoto && impactSpeed > 16.5) {
-        this.player.exitVehicle(this.collisions);
-        this.player.knockdownTimer = 0.85;
-        this.player.takeDamage(Math.min(26, impactSpeed * 1.1));
+      if (impactSpeed > 8.5) {
+        this.engine.addScreenShake(Math.min(0.65, 0.16 + impactSpeed * 0.025), 0.22);
       }
     }
   }
@@ -491,11 +511,13 @@ class Game {
 
   _updatePlaying(dt) {
     if (this.interiors.isIndoors()) {
+      this.weapons.hideLaser();
       this.subway.update(dt, this.player, this.input);
       this._updateIndoors(dt);
       return;
     }
     if (this.subway.isUnderground) {
+      this.weapons.hideLaser();
       this._updateUnderground(dt);
       return;
     }
@@ -578,7 +600,7 @@ class Game {
       ...this.police.getLivingOfficers()
     ];
     if (!isArrestAnim && !player.inVehicle && !player.vehicleAnim && player.alive) {
-      this.weapons.updateAimTarget(this.engine.camera, this.collisions, allActors, this.vehicles);
+      this.weapons.updateAimTarget(this.engine.camera, this.collisions, allActors, this.vehicles, player);
       if (input.wasPressed('KeyR')) {
         this.weapons.startReload(player, this.audio);
       }
@@ -621,6 +643,8 @@ class Game {
           this.engine.triggerFlashLight(mPos.x, mPos.y, mPos.z, 0xffc864, 6.5, 0.07);
         }
       }
+    } else {
+      this.weapons.hideLaser();
     }
 
     // 5. Driven Vehicle Physics
@@ -638,7 +662,7 @@ class Game {
         dt,
         { throttle, steer, handbrake, nitro },
         this.collisions,
-        (v, evt, spd) => this._handleVehicleCrash(v, evt, spd)
+        (v, evt, spd, meta) => this._handleVehicleCrash(v, evt, spd, meta)
       );
     }
 
@@ -652,17 +676,25 @@ class Game {
         dt,
         { throttle: 0, steer: 0, handbrake: Math.abs(v.speed) < 1.5, nitro: false },
         this.collisions,
-        (veh, evt, spd) => this._handleVehicleCrash(veh, evt, spd)
+        (veh, evt, spd, meta) => this._handleVehicleCrash(veh, evt, spd, meta)
       );
     }
 
     // 6. Traffic, Police AI & Emergency Services (SAME Ambulances + Bomberos Firetrucks!)
-    this.traffic.update(dt, player, this.collisions, signalState, this.audio, this.npcManager.civilians);
+    this.traffic.update(
+      dt,
+      player,
+      this.collisions,
+      signalState,
+      this.audio,
+      this.npcManager.civilians,
+      (v, evt, spd, meta) => this._handleVehicleCrash(v, evt, spd, meta)
+    );
     const policeStatus = this.police.update(
       dt,
       player,
       this.collisions,
-      (v, evt, spd) => this._handleVehicleCrash(v, evt, spd),
+      (v, evt, spd, meta) => this._handleVehicleCrash(v, evt, spd, meta),
       (officer, targetPlayer) => {
         const hit = this.weapons.fireHostile(officer, targetPlayer, this.audio);
         if (hit) {
@@ -677,7 +709,7 @@ class Game {
       this.npcManager,
       this.weapons,
       this.collisions,
-      (v, evt, spd) => this._handleVehicleCrash(v, evt, spd)
+      (v, evt, spd, meta) => this._handleVehicleCrash(v, evt, spd, meta)
     );
 
     if (policeStatus.justEscaped) {
@@ -692,7 +724,7 @@ class Game {
           Vehicle.resolveVehiclePair(
             this.vehicles[i],
             this.vehicles[j],
-            pass === 0 ? (v, evt, spd) => this._handleVehicleCrash(v, evt, spd) : null
+            pass === 0 ? (v, evt, spd, meta) => this._handleVehicleCrash(v, evt, spd, meta) : null
           );
         }
       }
@@ -700,10 +732,19 @@ class Game {
 
     // 8. Player, Breakable Street Props (poles/signals/bins/trees), NPCs, Weapons, Missions & Activities
     if (!policeStatus.arrestingAnim) {
-      player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
-        this.audio.playImpact(impactSpeed);
-        this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
-      }, this.engine.camPitch);
+      player.update(
+        dt,
+        input,
+        this.engine.camYaw,
+        this.collisions,
+        this.vehicles,
+        (_veh, impactSpeed) => {
+          this.audio.playImpact(impactSpeed);
+          this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
+        },
+        this.engine.camPitch,
+        player.isAiming ? this.weapons.aimPoint : null
+      );
     }
 
     this.city.updateBreakableProps(dt, this.vehicles, player, (prop, veh, spd) => {
@@ -755,7 +796,7 @@ class Game {
     if (policeStatus.arrestingAnim) {
       this.engine.updateArrestCamera(dt, player);
     } else {
-      this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions);
+      this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions, false, allActors);
     }
     this.city.update(dt, camTarget.x, camTarget.z, this.engine.currentRainStrength);
 

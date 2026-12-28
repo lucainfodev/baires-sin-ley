@@ -498,6 +498,13 @@ export class Vehicle {
     this.missionTag = null;
     this.lastImpactTime = 0;
 
+    // Dedicated Motorcycle Lean, Wheelie, Laid-Down Skid & Rider Ejection State!
+    this.motoLean = 0;
+    this.motoLaidDown = false;
+    this.motoLaySide = 1;
+    this.motoLayTimer = 0;
+    this.riderEjected = false;
+
     const palette = this.spec.colors;
     this.bodyColor = colorOverride ?? palette[Math.floor(Math.random() * palette.length)];
 
@@ -1576,6 +1583,20 @@ export class Vehicle {
     this.smokeParticles.push({ mesh: m, life: 0.7, maxLife: 0.7 });
   }
 
+  triggerLayDown(side = 1, slideSpd = 8) {
+    if (!this.isMoto) return;
+    this.motoLaidDown = true;
+    this.motoLaySide = side >= 0 ? 1 : -1;
+    this.motoLayTimer = Math.max(0.8, Math.min(2.4, slideSpd * 0.14));
+  }
+
+  standMotoUp() {
+    if (!this.isMoto) return;
+    this.motoLaidDown = false;
+    this.motoLayTimer = 0;
+    this.riderEjected = false;
+  }
+
   applyCrashJolt(normalX, normalZ, impactSpeed) {
     const fwdX = Math.sin(this.yaw);
     const fwdZ = Math.cos(this.yaw);
@@ -1852,7 +1873,7 @@ export class Vehicle {
 
     // Show visible seated driver inside cabin (or on motorcycle) whenever driven by Player, Traffic or Police!
     if (this.driverMesh) {
-      const occupied = !!(this.driver || this.isTraffic || this.sirenActive);
+      const occupied = !this.riderEjected && !!(this.driver || this.isTraffic || this.sirenActive);
       this.driverMesh.visible = occupied;
       if (occupied && this.driverTorso) {
         this.driverTorso.material = this.driver
@@ -1861,6 +1882,41 @@ export class Vehicle {
             ? DRIVER_COP_MAT
             : DRIVER_CIV_MAT;
       }
+      // Moto rider tucks forward at high speed / nitro!
+      if (occupied && this.isMoto) {
+        const tuck = Math.min(0.32, Math.abs(this.speed) * 0.011 + (this.isNitroActive ? 0.14 : 0));
+        this.driverMesh.rotation.x = tuck;
+      }
+    }
+
+    // Laid-down crashed motorcycle sliding across the asphalt on its side throwing sparks!
+    if (this.isMoto && this.motoLaidDown && !this.driver) {
+      this.vx *= Math.exp(-3.4 * dt);
+      this.vz *= Math.exp(-3.4 * dt);
+      this.x += this.vx * dt;
+      this.z += this.vz * dt;
+      this.speed = Math.hypot(this.vx, this.vz);
+      const res = collisions.resolveVehicle(this.x, this.z, this.yaw, this.halfW, this.halfL);
+      if (res.hit) {
+        this.x = res.x;
+        this.z = res.z;
+        this.vx *= -0.35;
+        this.vz *= -0.35;
+      }
+      if (this.speed > 2.2) {
+        this.yaw += this.motoLaySide * dt * Math.min(3.5, this.speed * 0.25);
+        if (Math.random() < 0.45) this._spawnSparks(2, this.x, this.z);
+      }
+      this.rollAngle += (this.motoLaySide * 1.38 - this.rollAngle) * Math.min(1, dt * 11);
+      this.pitchAngle *= Math.exp(-8 * dt);
+      this.mesh.position.set(this.x, this.y, this.z);
+      this.mesh.rotation.y = this.yaw;
+      if (this.bodyPivot) {
+        this.bodyPivot.position.y = -0.14;
+        this.bodyPivot.rotation.x = this.pitchAngle;
+        this.bodyPivot.rotation.z = this.rollAngle;
+      }
+      return;
     }
 
     // Update swinging driver's door animation (auto-closes if car drives off & hides flush when shut!)
@@ -1970,8 +2026,17 @@ export class Vehicle {
 
     const speedFactor = Math.min(1, Math.abs(fwdSpeed) / 5.0);
     const dirSign = fwdSpeed >= -0.1 ? 1 : -1;
-    const steerBoost = handbrake ? 1.32 : 1.0;
-    this.yaw -= steer * this.spec.turnRate * steerBoost * speedFactor * dirSign * dt;
+    if (this.isMoto) {
+      // Authentic Motorcycle Physics: progressive counter-steering lean drives agile cornering & high-speed stability!
+      const speedStab = Math.max(0.56, 1.0 - Math.max(0, Math.abs(fwdSpeed) - 12) * 0.022);
+      const targetLean = steer * speedFactor * 0.56 * dirSign;
+      this.motoLean += (targetLean - this.motoLean) * Math.min(1, dt * 8.5);
+      const leanTurn = (steer * 0.45 + (this.motoLean / 0.56) * 0.65) * this.spec.turnRate * speedStab * speedFactor * dirSign;
+      this.yaw -= leanTurn * (handbrake ? 1.24 : 1.0) * dt;
+    } else {
+      const steerBoost = handbrake ? 1.32 : 1.0;
+      this.yaw -= steer * this.spec.turnRate * steerBoost * speedFactor * dirSign * dt;
+    }
 
     if (Math.abs(this.angularVel) > 0.005) {
       this.yaw += this.angularVel * dt;
@@ -1988,8 +2053,10 @@ export class Vehicle {
     const newRightX = Math.cos(this.yaw);
     const newRightZ = -Math.sin(this.yaw);
 
-    this.vx = newFwdX * fwdSpeed + newRightX * latSpeed;
-    this.vz = newFwdZ * fwdSpeed + newRightZ * latSpeed;
+    const preImpactVx = newFwdX * fwdSpeed + newRightX * latSpeed;
+    const preImpactVz = newFwdZ * fwdSpeed + newRightZ * latSpeed;
+    this.vx = preImpactVx;
+    this.vz = preImpactVz;
     this.speed = fwdSpeed;
 
     this.isDrifting = !this.isMoto && (Math.abs(latSpeed) > 3.2 || (handbrake && Math.abs(fwdSpeed) > 8));
@@ -2021,6 +2088,12 @@ export class Vehicle {
             const dmg = (impactSpeed - 5.2) * 2.15;
             this.takeDamage(dmg, onCrash ? () => onCrash(this, 'explode') : null, hitZone);
           }
+          // Violent Motorcycle Wall Crash -> EJECT RIDER FLYING OVER THE HANDLEBARS!
+          if (this.isMoto && !this.riderEjected && (this.driver || this.isTraffic) && impactSpeed > 11.2) {
+            const launchVx = preImpactVx * 0.78 + res.normalX * (impactSpeed * 0.35);
+            const launchVz = preImpactVz * 0.78 + res.normalZ * (impactSpeed * 0.35);
+            if (onCrash) onCrash(this, 'moto_eject', impactSpeed, { launchVx, launchVz, normalX: res.normalX, normalZ: res.normalZ });
+          }
           if (onCrash) onCrash(this, 'impact', impactSpeed);
         }
       }
@@ -2028,7 +2101,7 @@ export class Vehicle {
 
     // Visual front wheel / handlebar steering + wheel spin
     this.steerVisual += (steer - this.steerVisual) * Math.min(1, dt * 11);
-    const wheelSpin = fwdSpeed * dt * (this.isMoto ? 3.1 : 2.4);
+    const wheelSpin = fwdSpeed * dt * (this.isMoto ? 3.2 : 2.4);
     for (let i = 0; i < this.wheels.length; i++) {
       this.wheels[i].rotation.x += wheelSpin;
     }
@@ -2036,17 +2109,21 @@ export class Vehicle {
       this.frontWheels[i].rotation.y = -this.steerVisual * 0.36;
     }
     if (this.motoHandlebar) {
-      this.motoHandlebar.rotation.y = -this.steerVisual * 0.36;
+      this.motoHandlebar.rotation.y = -this.steerVisual * 0.38;
     }
 
-    // Realistic suspension pitch (brake nose-dive / accel squat), body roll / moto banking lean & bump spring!
+    // Realistic suspension pitch (moto wheelie lift / brake stoppie dive), lean banking & bump spring!
     const accelG = (fwdSpeed - prevSpeed) / Math.max(0.008, dt);
-    const targetPitch = this.isMoto
-      ? Math.max(-0.18, Math.min(0.09, -accelG * 0.0065 - (this.isNitroActive ? 0.1 : 0)))
-      : Math.max(-0.055, Math.min(0.06, -accelG * 0.0022));
-    const targetRoll = this.isMoto
-      ? Math.max(-0.46, Math.min(0.46, steer * speedFactor * 0.42))
-      : Math.max(-0.085, Math.min(0.085, (latSpeed * 0.009) - steer * speedFactor * 0.032));
+    let targetPitch, targetRoll;
+    if (this.isMoto) {
+      const wheelieLift = this.isNitroActive ? -0.24 : (throttle > 0.7 && fwdSpeed > 2 && fwdSpeed < 15 ? -0.15 : 0);
+      const stoppieDive = this.isBraking && fwdSpeed > 4 ? 0.14 : 0;
+      targetPitch = Math.max(-0.28, Math.min(0.18, -accelG * 0.0075 + wheelieLift + stoppieDive));
+      targetRoll = Math.max(-0.56, Math.min(0.56, this.motoLean));
+    } else {
+      targetPitch = Math.max(-0.055, Math.min(0.06, -accelG * 0.0022));
+      targetRoll = Math.max(-0.085, Math.min(0.085, (latSpeed * 0.009) - steer * speedFactor * 0.032));
+    }
 
     this.pitchAngle += (targetPitch - this.pitchAngle) * Math.min(1, dt * 10);
     this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, dt * 9);
@@ -2217,6 +2294,11 @@ export class Vehicle {
     a.mesh.position.set(a.x, a.y, a.z);
     b.mesh.position.set(b.x, b.y, b.z);
 
+    const preVxA = a.vx;
+    const preVzA = a.vz;
+    const preVxB = b.vx;
+    const preVzB = b.vz;
+
     const rvx = b.vx - a.vx;
     const rvz = b.vz - a.vz;
     const velAlongNormal = rvx * bestNx + rvz * bestNz;
@@ -2276,6 +2358,19 @@ export class Vehicle {
         a.takeDamage(dmg * ratioA, onCrash ? () => onCrash(a, 'explode') : null, zoneA);
         b.takeDamage(dmg * ratioB, onCrash ? () => onCrash(b, 'explode') : null, zoneB);
       }
+
+      // Heavy Vehicle-vs-Moto Crash -> EJECT MOTO RIDER FLYING THROUGH THE AIR (Player OR NPC)!
+      if (a.isMoto && !a.riderEjected && (a.driver || a.isTraffic) && impactSpeed > 9.5) {
+        const launchVx = preVxA * 0.65 - bestNx * (impactSpeed * 0.72);
+        const launchVz = preVzA * 0.65 - bestNz * (impactSpeed * 0.72);
+        if (onCrash) onCrash(a, 'moto_eject', impactSpeed, { launchVx, launchVz, normalX: -bestNx, normalZ: -bestNz, hitter: b });
+      }
+      if (b.isMoto && !b.riderEjected && (b.driver || b.isTraffic) && impactSpeed > 9.5) {
+        const launchVx = preVxB * 0.65 + bestNx * (impactSpeed * 0.72);
+        const launchVz = preVzB * 0.65 + bestNz * (impactSpeed * 0.72);
+        if (onCrash) onCrash(b, 'moto_eject', impactSpeed, { launchVx, launchVz, normalX: bestNx, normalZ: bestNz, hitter: a });
+      }
+
       if (onCrash) onCrash(a, 'impact', impactSpeed);
       if (onCrash) onCrash(b, 'impact', impactSpeed);
     }

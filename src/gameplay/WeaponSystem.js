@@ -118,6 +118,9 @@ export class WeaponSystem {
     this._fireCamPos = new THREE.Vector3();
     this._fireBaseDir = new THREE.Vector3();
     this._fireRayDir = new THREE.Vector3();
+    this.aimPoint = new THREE.Vector3();
+    this.aimDistance = 40;
+    this.aimTargetActor = null;
 
     this.effects = [];
     this.projectiles = [];
@@ -127,6 +130,31 @@ export class WeaponSystem {
     this.muzzleFlash.visible = false;
     this.muzzleFlashTimer = 0;
     this.scene.add(this.muzzleFlash);
+
+    // Tactical ADS Laser Sight (visible when holding Right-Click for surgical aim convergence!)
+    const laserPos = new Float32Array(6);
+    const laserGeo = new THREE.BufferGeometry();
+    laserGeo.setAttribute('position', new THREE.BufferAttribute(laserPos, 3));
+    this.laserLine = new THREE.Line(
+      laserGeo,
+      new THREE.LineBasicMaterial({
+        color: 0xff2b2b,
+        transparent: true,
+        opacity: 0.52,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    this.laserLine.frustumCulled = false;
+    this.laserLine.visible = false;
+    this.scene.add(this.laserLine);
+
+    this.laserDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 8, 6),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 0.3, 0.25) })
+    );
+    this.laserDot.visible = false;
+    this.scene.add(this.laserDot);
   }
 
   getCurrentAmmo() {
@@ -198,10 +226,10 @@ export class WeaponSystem {
   }
 
   /**
-   * Scans exact screen center every frame on foot so the tactical crosshair highlights red
-   * whenever locked onto a hostile, police officer, or vehicle!
+   * Scans exact screen center every frame on foot so the tactical crosshair & ADS laser sight
+   * lock cleanly onto the exact 3D impact point on enemies, officers, vehicles, or walls!
    */
-  updateAimTarget(camera, collisions, targetActors, vehicles) {
+  updateAimTarget(camera, collisions, targetActors, vehicles, player = null) {
     this._scanCamPos.copy(camera.position);
     camera.getWorldDirection(this._scanCamDir);
     const range = this.current.range;
@@ -212,6 +240,7 @@ export class WeaponSystem {
     );
     let bestDist = staticHit ? staticHit.distance : range;
     let found = 'none';
+    let bestActor = null;
 
     if (targetActors) {
       for (let i = 0; i < targetActors.length; i++) {
@@ -220,6 +249,7 @@ export class WeaponSystem {
         const t = this._rayHumanoid(this._scanCamPos, this._scanCamDir, a);
         if (t !== null && t.dist > 0.8 && t.dist < bestDist) {
           bestDist = t.dist;
+          bestActor = a;
           found = a.isHostile || a.isPoliceOfficer ? 'enemy' : 'civ';
         }
       }
@@ -230,11 +260,41 @@ export class WeaponSystem {
         const t = this._raySphere(this._scanCamPos, this._scanCamDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.92);
         if (t !== null && t > 1.2 && t < bestDist) {
           bestDist = t;
+          bestActor = null;
           found = v.exploded ? 'none' : 'vehicle';
         }
       }
     }
     this.aimTargetType = found;
+    this.aimTargetActor = bestActor;
+    this.aimDistance = bestDist;
+    this.aimPoint.copy(this._scanCamPos).addScaledVector(this._scanCamDir, bestDist);
+
+    // Update ADS red laser sight line from gun muzzle -> exact 3D reticle aimPoint!
+    const showLaser = !!(
+      player &&
+      player.isAiming &&
+      player.alive &&
+      !player.inVehicle &&
+      !player.vehicleAnim &&
+      !this.current.isThrowable &&
+      !this.reloading
+    );
+    this.laserLine.visible = showLaser;
+    this.laserDot.visible = showLaser && bestDist < range - 0.5;
+    if (showLaser) {
+      const m = player.getMuzzleWorldPos();
+      const attr = this.laserLine.geometry.attributes.position;
+      attr.setXYZ(0, m.x, m.y, m.z);
+      attr.setXYZ(1, this.aimPoint.x, this.aimPoint.y, this.aimPoint.z);
+      attr.needsUpdate = true;
+      this.laserDot.position.copy(this.aimPoint);
+    }
+  }
+
+  hideLaser() {
+    if (this.laserLine) this.laserLine.visible = false;
+    if (this.laserDot) this.laserDot.visible = false;
   }
 
   /**
@@ -312,9 +372,9 @@ export class WeaponSystem {
     const muzzlePos = player.getMuzzleWorldPos();
     const range = this.current.range;
     const pelletCount = this.current.pellets || 1;
-    let spread = isAds ? this.current.adsSpread : this.current.spread;
-    if (isCrouching) spread *= 0.62;
-    if (!player.isMoving) spread *= 0.82;
+    let spread = isAds ? this.current.adsSpread * 0.65 : this.current.spread;
+    if (isCrouching) spread *= 0.6;
+    if (!player.isMoving) spread *= 0.8;
 
     this.muzzleFlash.position.copy(muzzlePos);
     this.muzzleFlash.scale.setScalar(0.85 + Math.random() * 0.45);

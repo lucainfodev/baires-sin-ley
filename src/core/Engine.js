@@ -77,6 +77,9 @@ export class Engine {
     this.camLookAt = new THREE.Vector3(-188, 2, 112);
     this.shakeTime = 0;
     this.shakeIntensity = 0;
+    this.adsBlend = 0;
+    this.shoulderSide = 1;
+    this.shoulderOffsetCur = 0.24;
 
     this._desiredPos = new THREE.Vector3();
     this._desiredLook = new THREE.Vector3();
@@ -385,16 +388,66 @@ export class Engine {
     }
   }
 
-  updateCamera(dt, target, isDriving, input, collisions, isIndoors = false) {
+  /**
+   * Subtle, non-intrusive GTA/TPS aim-assist magnetism when holding ADS near a hostile or FPF target!
+   */
+  applyAimAssist(dt, player, actors, mouseMoved) {
+    if (!player || player.inVehicle || !player.isAiming || !player.alive || !actors || actors.length === 0) return;
+    if (mouseMoved) return;
+
+    const camPos = this.camera.position;
+    this.camera.getWorldDirection(this._rayDir);
+
+    let bestDot = 0.991;
+    let bestActor = null;
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      if (!a.alive || (!a.isHostile && !a.isPoliceOfficer)) continue;
+      const dx = a.x - camPos.x;
+      const dy = (a.y + 1.28) - camPos.y;
+      const dz = a.z - camPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 2.2 || dist > 48) continue;
+      const dot = (dx * this._rayDir.x + dy * this._rayDir.y + dz * this._rayDir.z) / dist;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestActor = a;
+      }
+    }
+
+    if (!bestActor) return;
+    const dx = bestActor.x - camPos.x;
+    const dy = (bestActor.y + 1.28) - camPos.y;
+    const dz = bestActor.z - camPos.z;
+    const horiz = Math.hypot(dx, dz) || 1;
+    const desiredYaw = Math.atan2(-dx, -dz);
+    const desiredPitch = Math.max(-1.05, Math.min(0.92, -Math.atan2(dy, horiz)));
+
+    let dYaw = desiredYaw - this.camYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const pull = Math.min(1, dt * 4.8);
+    this.camYaw += dYaw * pull;
+    this.camPitch += (desiredPitch - this.camPitch) * pull;
+  }
+
+  updateCamera(dt, target, isDriving, input, collisions, isIndoors = false, actors = null) {
     const mouseDelta = input.consumeMouseDelta();
-    if (Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001) {
-      const sensX = !isDriving && target.isAiming ? 0.0021 : 0.0028;
-      const sensY = !isDriving && target.isAiming ? 0.0019 : 0.0025;
+    const mouseMoved = Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001;
+    if (mouseMoved) {
+      const sensX = !isDriving && target.isAiming ? 0.0019 : 0.0028;
+      const sensY = !isDriving && target.isAiming ? 0.0017 : 0.0025;
       this.camYaw -= mouseDelta.x * sensX;
       // Full vertical look range: negative pitch = looking way UP (sky / rooftops / Obelisco!), positive = looking DOWN
       const minPitch = isIndoors ? -0.45 : isDriving ? -0.46 : -1.08;
       const maxPitch = isIndoors ? 0.48 : 0.96;
       this.camPitch = Math.max(minPitch, Math.min(maxPitch, this.camPitch + mouseDelta.y * sensY));
+    }
+    if (!isDriving && !isIndoors && target.isAiming && input.wasPressed('KeyQ')) {
+      this.shoulderSide = -this.shoulderSide;
+    }
+    if (!isDriving && !isIndoors && actors) {
+      this.applyAimAssist(dt, target, actors, mouseMoved);
     }
     if (isIndoors && this.camPitch > 0.48) {
       this.camPitch += (0.24 - this.camPitch) * Math.min(1, dt * 8);
@@ -402,29 +455,32 @@ export class Engine {
 
     // Smooth elastic gun recoil recovery
     if (this.recoilPitchOffset > 0.0005) {
-      this.recoilPitchOffset *= Math.exp(-11 * dt);
+      this.recoilPitchOffset *= Math.exp(-12 * dt);
     } else {
       this.recoilPitchOffset = 0;
     }
 
     const effectivePitch = Math.max(-1.18, Math.min(0.98, this.camPitch - this.recoilPitchOffset));
 
+    const isAds = !isDriving && !isIndoors && !!target.isAiming;
+    this.adsBlend += ((isAds ? 1 : 0) - this.adsBlend) * Math.min(1, dt * 14);
+
     if (isDriving) {
       const speed = Math.abs(target.speed || 0);
-      if (speed > 2.0 && Math.abs(mouseDelta.x) < 0.01) {
+      if (speed > 2.0 && !mouseMoved) {
         const behindYaw = target.yaw + Math.PI;
         let diff = behindYaw - this.camYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.camYaw += diff * Math.min(1, dt * 3.8);
+        this.camYaw += diff * Math.min(1, dt * (target.isMoto ? 4.8 : 3.8));
       }
 
-      const nitroBoostFov = target.isNitroActive ? 8.5 : 0;
-      const targetFov = 64 + Math.min(16, speed * 0.36) + nitroBoostFov;
+      const nitroBoostFov = target.isNitroActive ? 9.5 : 0;
+      const targetFov = (target.isMoto ? 66 : 64) + Math.min(17, speed * 0.38) + nitroBoostFov;
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
     } else {
-      if (Math.abs(mouseDelta.x) < 0.01 && target.isMoving && !target.isAiming && !target.aimTimer) {
+      if (!mouseMoved && target.isMoving && !target.isAiming && !target.aimTimer) {
         let strafeInput = 0;
         if (input.isDown('KeyD') || input.isDown('ArrowRight')) strafeInput += 1;
         if (input.isDown('KeyA') || input.isDown('ArrowLeft')) strafeInput -= 1;
@@ -432,25 +488,27 @@ export class Engine {
           this.camYaw -= strafeInput * dt * 1.15;
         }
       }
-      const targetFov = target.isAiming ? 45 : 60;
-      if (Math.abs(this.camera.fov - targetFov) > 0.1) {
-        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
+      const targetFov = 60 - this.adsBlend * 18;
+      if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 14);
         this.camera.updateProjectionMatrix();
       }
     }
 
     const isBus = isDriving && target.type === 'colectivo';
     const isMoto = isDriving && !!target.isMoto;
-    const isAds = !isDriving && !isIndoors && !!target.isAiming;
-    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isMoto ? 6.6 : isDriving ? 10.0 : isAds ? 3.15 : 5.2;
-    const height = isIndoors ? 1.05 : isBus ? 5.2 : isMoto ? 2.55 : isDriving ? 3.8 : isAds ? 0.55 : 1.75;
-    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isMoto ? 1.35 : isDriving ? 1.5 : target.isCrouching ? 1.2 : 1.62;
+    const footDist = 5.2 - this.adsBlend * 2.15;
+    const footHeight = 1.75 - this.adsBlend * 1.28;
+    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isMoto ? 5.9 : isDriving ? 10.0 : footDist;
+    const height = isIndoors ? 1.05 : isBus ? 5.2 : isMoto ? 2.1 : isDriving ? 3.8 : footHeight;
+    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isMoto ? 1.28 : isDriving ? 1.5 : target.isCrouching ? 1.18 : 1.62;
 
-    const shoulderOffset = isAds ? 0.66 : !isDriving && !isIndoors ? 0.24 : 0;
+    const targetShoulder = isDriving || isIndoors ? 0 : (0.24 + this.adsBlend * 0.44) * this.shoulderSide;
+    this.shoulderOffsetCur += (targetShoulder - this.shoulderOffsetCur) * Math.min(1, dt * 14);
     const rightX = Math.cos(this.camYaw);
     const rightZ = -Math.sin(this.camYaw);
-    const pivotX = target.x + rightX * shoulderOffset;
-    const pivotZ = target.z + rightZ * shoulderOffset;
+    const pivotX = target.x + rightX * this.shoulderOffsetCur;
+    const pivotZ = target.z + rightZ * this.shoulderOffsetCur;
 
     // When tilting steeply upward (negative pitch), keep camera cleanly above pavement while rotating view up!
     const orbitPitch = Math.max(-0.36, effectivePitch);
@@ -510,8 +568,8 @@ export class Engine {
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
 
-    // True full-pitch aim target (allows looking all the way up to skyscrapers & Obelisco apex!)
-    const lookDist = isDriving ? 11.0 : 14.0;
+    // True full-pitch aim target (long convergence distance during ADS eliminates close-range parallax!)
+    const lookDist = isDriving ? 11.0 : 16.0 + this.adsBlend * 32.0;
     const cosP = Math.cos(effectivePitch);
     const sinP = Math.sin(effectivePitch);
     const lookX = pivotX - Math.sin(this.camYaw) * cosP * lookDist;
