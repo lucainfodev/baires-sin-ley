@@ -886,9 +886,24 @@ export class CityBuilder {
     const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.5, 0.14, 0.14), poleMat, n);
     const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.78, 0.24, 0.38), bulbMat, n);
 
+    // Warm sodium-vapor ground light pools under every streetlamp (1 single InstancedMesh draw call!)
+    const poolGeo = new THREE.PlaneGeometry(13.5, 13.5);
+    poolGeo.rotateX(-Math.PI / 2);
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: glowTex,
+      color: 0xffba63,
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, n);
+
     const dummy = new THREE.Object3D();
     for (let i = 0; i < n; i++) {
       const s = lampSpots[i];
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
       dummy.position.set(s.px, 3.9, s.pz);
       dummy.updateMatrix();
       poleInst.setMatrixAt(i, dummy.matrix);
@@ -901,6 +916,10 @@ export class CityBuilder {
       dummy.position.set(bx, 7.55, s.pz);
       dummy.updateMatrix();
       bulbInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(bx, 0.06, s.pz);
+      dummy.updateMatrix();
+      poolInst.setMatrixAt(i, dummy.matrix);
 
       const halo = new THREE.Sprite(lampHaloMat);
       halo.position.set(bx, 7.3, s.pz);
@@ -922,7 +941,7 @@ export class CityBuilder {
       }
     }
 
-    this.scene.add(poleInst, armInst, bulbInst);
+    this.scene.add(poleInst, armInst, bulbInst, poolInst);
   }
 
   /**

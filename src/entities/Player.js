@@ -107,116 +107,145 @@ export class Player {
     const gunBodyMat = new THREE.MeshStandardMaterial({ color: 0x22262e, metalness: 0.78, roughness: 0.32 });
     const gunGripMat = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.85 });
 
+    // ==================== HIGH-POLY SMOOTH ORGANIC HUMAN SILHOUETTE ====================
     this.upperBody = new THREE.Group();
-    this.upperBody.position.y = 0.92;
+    this.upperBody.position.y = 0.94;
     this.bodyPivot.add(this.upperBody);
 
-    const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.25), jeansMat);
+    // Sculpted Pelvis & Belt with metallic buckle
+    const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.14, 8, 14), jeansMat);
+    pelvis.rotation.z = Math.PI / 2;
+    pelvis.scale.set(0.8, 1, 0.75);
     pelvis.position.y = -0.02;
     this.upperBody.add(pelvis);
 
-    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.065, 0.27), beltMat);
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.06, 16), beltMat);
+    belt.scale.set(1.06, 1, 0.68);
     belt.position.y = 0.05;
-    this.upperBody.add(belt);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.062, 0.04), metalMat);
+    buckle.position.set(0, 0.05, 0.145);
+    this.upperBody.add(belt, buckle);
 
-    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.04), metalMat);
-    buckle.position.set(0, 0.05, 0.14);
-    this.upperBody.add(buckle);
-
-    const innerTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.56, 8), shirtMat);
+    // Smooth tapered chest + open curved leather jacket + broad sculpted shoulders
+    const innerTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.17, 0.56, 16), shirtMat);
     innerTorso.scale.set(1.12, 1, 0.68);
     innerTorso.position.y = 0.34;
     innerTorso.castShadow = true;
     this.upperBody.add(innerTorso);
 
-    const jacketBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.58, 0.16), leatherMat);
-    jacketBack.position.set(0, 0.34, -0.07);
-    jacketBack.castShadow = true;
-    this.upperBody.add(jacketBack);
+    // Sculpted Leather Bomber Jacket (curved back + contoured lapels + shoulder yokes)
+    const jacketShell = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.235, 0.2, 0.57, 16, 1, false, Math.PI * 0.22, Math.PI * 1.56),
+      leatherMat
+    );
+    jacketShell.scale.set(1.14, 1, 0.74);
+    jacketShell.position.y = 0.34;
+    jacketShell.rotation.y = Math.PI;
+    jacketShell.castShadow = true;
+    this.upperBody.add(jacketShell);
 
-    const lapelL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.57, 0.14), leatherMat);
-    lapelL.position.set(-0.17, 0.34, 0.07);
-    const lapelR = lapelL.clone();
-    lapelR.position.x = 0.17;
-    this.upperBody.add(lapelL, lapelR);
+    const shoulderBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.44, 8, 14), leatherMat);
+    shoulderBar.rotation.z = Math.PI / 2;
+    shoulderBar.position.set(0, 0.56, -0.01);
+    shoulderBar.castShadow = true;
+    this.upperBody.add(shoulderBar);
 
-    const zipL = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.52, 0.02), metalMat);
-    zipL.position.set(-0.08, 0.33, 0.145);
+    // Metallic zipper trim & jacket pockets
+    const zipL = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.5, 0.02), metalMat);
+    zipL.position.set(-0.075, 0.33, 0.145);
     const zipR = zipL.clone();
-    zipR.position.x = 0.08;
+    zipR.position.x = 0.075;
     this.upperBody.add(zipL, zipR);
 
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.13, 10, 1, true), collarMat);
+    // Raised anatomically curved jacket collar
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.165, 0.12, 14, 1, true, 0.4, Math.PI * 1.75), collarMat);
     collar.position.set(0, 0.65, -0.02);
+    collar.rotation.y = Math.PI;
     this.upperBody.add(collar);
 
+    // Smooth Neck + Oval Sculpted Head + Ears + 3D Nose + Layered Swept-Back Hair
     this.headGroup = new THREE.Group();
-    this.headGroup.position.set(0, 0.66, 0);
+    this.headGroup.position.set(0, 0.65, 0);
     this.upperBody.add(this.headGroup);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.12, 8), skinMat);
-    neck.position.y = 0.05;
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.082, 0.14, 12), skinMat);
+    neck.position.y = 0.06;
     this.headGroup.add(neck);
 
-    const headMats = [skinMat, skinMat, hairMat, skinMat, faceMat, hairMat];
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.31, 0.27), headMats);
-    head.position.y = 0.24;
-    head.castShadow = true;
-    this.headGroup.add(head);
+    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 16), faceMat);
+    headSphere.scale.set(0.88, 1.06, 0.94);
+    headSphere.rotation.y = -Math.PI / 2; // Align center of face texture forward (+Z)
+    headSphere.position.y = 0.24;
+    headSphere.castShadow = true;
+    this.headGroup.add(headSphere);
 
-    const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.11, 0.3), hairMat);
-    hairTop.position.set(0, 0.39, -0.02);
-    const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.24, 0.08), hairMat);
-    hairBack.position.set(0, 0.26, -0.14);
-    this.headGroup.add(hairTop, hairBack);
+    // 3D Nose & Ears for real humanoid silhouette
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.06, 8), skinMat);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 0.23, 0.152);
+    const earL = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), skinMat);
+    earL.scale.set(0.55, 1.2, 0.8);
+    earL.position.set(-0.135, 0.24, -0.01);
+    const earR = earL.clone();
+    earR.position.x = 0.135;
+    this.headGroup.add(nose, earL, earR);
 
-    // Two-segment articulated arms
+    // Sculpted layered dark hair
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.162, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+    hairCap.scale.set(0.92, 1.04, 1.0);
+    hairCap.position.set(0, 0.255, -0.015);
+    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.148, 14, 10), hairMat);
+    hairBack.scale.set(0.92, 0.82, 0.72);
+    hairBack.position.set(0, 0.25, -0.065);
+    this.headGroup.add(hairCap, hairBack);
+
+    // Smooth Two-Segment Capsule Arms + Rounded Hands
     this.leftArm = new THREE.Group();
-    this.leftArm.position.set(-0.32, 0.56, 0);
+    this.leftArm.position.set(-0.31, 0.55, 0);
     this.upperBody.add(this.leftArm);
 
-    const lShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), leatherMat);
-    const lUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.068, 0.31, 8), leatherMat);
+    const lUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 8, 12), leatherMat);
     lUpper.position.y = -0.15;
     lUpper.castShadow = true;
-    this.leftArm.add(lShoulder, lUpper);
+    this.leftArm.add(lUpper);
 
     this.leftForearm = new THREE.Group();
-    this.leftForearm.position.y = -0.3;
+    this.leftForearm.position.y = -0.29;
     this.leftArm.add(this.leftForearm);
 
-    const lLower = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.056, 0.27, 8), leatherMat);
+    const lLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.19, 8, 12), leatherMat);
     lLower.position.y = -0.13;
-    const lHand = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.09), skinMat);
-    lHand.position.y = -0.29;
+    const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), skinMat);
+    lHand.scale.set(0.85, 1.15, 0.95);
+    lHand.position.y = -0.28;
     this.leftForearm.add(lLower, lHand);
 
     this.rightArm = new THREE.Group();
-    this.rightArm.position.set(0.32, 0.56, 0);
+    this.rightArm.position.set(0.31, 0.55, 0);
     this.upperBody.add(this.rightArm);
 
-    const rShoulder = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), leatherMat);
-    const rUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.068, 0.31, 8), leatherMat);
+    const rUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 8, 12), leatherMat);
     rUpper.position.y = -0.15;
     rUpper.castShadow = true;
-    this.rightArm.add(rShoulder, rUpper);
+    this.rightArm.add(rUpper);
 
     this.rightForearm = new THREE.Group();
-    this.rightForearm.position.y = -0.3;
+    this.rightForearm.position.y = -0.29;
     this.rightArm.add(this.rightForearm);
 
-    const rLower = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.056, 0.27, 8), leatherMat);
+    const rLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.19, 8, 12), leatherMat);
     rLower.position.y = -0.13;
-    const rHand = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.09), skinMat);
-    rHand.position.y = -0.29;
+    const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), skinMat);
+    rHand.scale.set(0.85, 1.15, 0.95);
+    rHand.position.y = -0.28;
     this.rightForearm.add(rLower, rHand);
 
     // 9mm Pistol
     this.pistolMesh = new THREE.Group();
-    this.pistolMesh.position.set(0, -0.31, 0.08);
-    const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.07, 0.28), gunBodyMat);
+    this.pistolMesh.position.set(0, -0.3, 0.08);
+    const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.068, 0.28), gunBodyMat);
     pSlide.position.set(0, 0.02, 0.1);
-    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.13, 0.07), gunGripMat);
+    const pGrip = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.13, 0.068), gunGripMat);
     pGrip.position.set(0, -0.05, 0.0);
     pGrip.rotation.x = 0.22;
     this.pistolMesh.add(pSlide, pGrip);
@@ -224,10 +253,10 @@ export class Player {
 
     // Argentine FMK-3 Subfusil
     this.smgMesh = new THREE.Group();
-    this.smgMesh.position.set(0, -0.3, 0.1);
-    const sRecv = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.44), gunBodyMat);
+    this.smgMesh.position.set(0, -0.29, 0.1);
+    const sRecv = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.088, 0.44), gunBodyMat);
     sRecv.position.set(0, 0.02, 0.14);
-    const sBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 6), metalMat);
+    const sBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 8), metalMat);
     sBarrel.rotation.x = Math.PI / 2;
     sBarrel.position.set(0, 0.02, 0.42);
     const sMag = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.22, 0.065), gunGripMat);
@@ -239,31 +268,35 @@ export class Player {
     this.smgMesh.visible = false;
     this.rightForearm.add(this.smgMesh);
 
-    // Two-segment articulated legs
+    // Smooth Two-Segment Capsule Legs + Sculpted Boots with rounded toe-cap
     const makeLeg = (offsetX) => {
       const hip = new THREE.Group();
-      hip.position.set(offsetX, 0.88, 0);
+      hip.position.set(offsetX, 0.9, 0);
       this.bodyPivot.add(hip);
 
-      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.082, 0.42, 8), jeansMat);
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.088, 0.26, 8, 12), jeansMat);
       thigh.position.y = -0.21;
       thigh.castShadow = true;
       hip.add(thigh);
 
       const knee = new THREE.Group();
-      knee.position.y = -0.42;
+      knee.position.y = -0.43;
       hip.add(knee);
 
-      const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.068, 0.4, 8), jeansMat);
+      const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.26, 8, 12), jeansMat);
       calf.position.y = -0.2;
       calf.castShadow = true;
       knee.add(calf);
 
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.26), bootMat);
-      boot.position.set(0, -0.42, 0.045);
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.035, 0.27), soleMat);
-      sole.position.set(0, -0.47, 0.045);
-      knee.add(boot, sole);
+      const bootAnkle = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.1, 10), bootMat);
+      bootAnkle.position.set(0, -0.39, 0.01);
+      const bootFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 10), bootMat);
+      bootFoot.rotation.x = Math.PI / 2;
+      bootFoot.scale.set(1.08, 1, 0.85);
+      bootFoot.position.set(0, -0.44, 0.065);
+      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.032, 0.26), soleMat);
+      sole.position.set(0, -0.475, 0.06);
+      knee.add(bootAnkle, bootFoot, sole);
 
       return { hip, knee };
     };
