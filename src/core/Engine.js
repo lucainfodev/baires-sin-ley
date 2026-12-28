@@ -384,6 +384,15 @@ export class Engine {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
       this.camera.updateProjectionMatrix();
     } else {
+      // Gentle auto-follow camera nudge when running sideways on foot without mouse input
+      if (Math.abs(mouseDelta.x) < 0.01 && target.isMoving && !target.aimTimer) {
+        let strafeInput = 0;
+        if (input.isDown('KeyD') || input.isDown('ArrowRight')) strafeInput += 1;
+        if (input.isDown('KeyA') || input.isDown('ArrowLeft')) strafeInput -= 1;
+        if (strafeInput !== 0) {
+          this.camYaw -= strafeInput * dt * 1.15;
+        }
+      }
       const targetFov = 60;
       if (Math.abs(this.camera.fov - targetFov) > 0.1) {
         this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);

@@ -188,13 +188,19 @@ class Game {
   }
 
   _findClosestEnterableVehicle() {
+    if (this.player.knockdownTimer > 0) return null;
     let best = null;
-    let bestDist = 5.4;
+    let bestDist = Infinity;
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (v.exploded) continue;
+      // Never allow boarding active pursuing police patrol cars or fast-moving vehicles!
+      if (v.isPolice && v.sirenActive) continue;
+      if (Math.hypot(v.vx, v.vz) > 6.5) continue;
+
+      const maxReach = v.type === 'colectivo' ? 5.2 : 3.8;
       const d = Math.hypot(v.x - this.player.x, v.z - this.player.z);
-      if (d < bestDist) {
+      if (d < maxReach && d < bestDist) {
         bestDist = d;
         best = v;
       }
@@ -349,7 +355,10 @@ class Game {
     }
 
     // 8. Player, NPCs, Weapons, Missions & Living World Activities
-    player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles);
+    player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
+      this.audio.playImpact(impactSpeed);
+      this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
+    });
     this.npcManager.update(
       dt,
       player,

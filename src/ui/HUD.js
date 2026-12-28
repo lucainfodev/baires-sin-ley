@@ -58,7 +58,7 @@ export class HUD {
           </div>
         </div>
         <div class="hud-controls-hint">
-          <b>WASD</b> Mover/Manejar · <b>SHIFT</b> Correr/Nitro · <b>ESPACIO</b> Saltar/Derrape · <b>F/E</b> Auto · <b>R</b> Radio · <b>H</b> Bocina · <b>T</b> Taxi · <b>M</b> Mute
+          <b>WASD</b> Mover/Manejar · <b>SHIFT</b> Correr/Nitro · <b>ESPACIO</b> Saltar/Derrape · <b>C</b> Esquivar · <b>F/E</b> Auto · <b>R</b> Radio · <b>H</b> Bocina · <b>T</b> Taxi · <b>M</b> Mute
         </div>
       </div>
 

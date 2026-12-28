@@ -106,11 +106,9 @@ export class InputManager {
     let dx = this.mouseDeltaX;
     let dy = this.mouseDeltaY;
 
-    // Keyboard camera orbit fallback (Q/E) so trackpad users can orbit easily too
+    // Keyboard camera orbit fallback (Q = left, Z = right)
     if (this.isDown('KeyQ')) dx -= 18;
-    if (this.isDown('KeyR')) {
-      // Reserve R for optional camera reset or reload
-    }
+    if (this.isDown('KeyZ')) dx += 18;
 
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;

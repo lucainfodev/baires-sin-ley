@@ -1,12 +1,11 @@
 import * as THREE from 'three';
 
 /**
- * Stylized PS2 / Noir Porteño Protagonist (Upgraded Human Proportions):
- * - Sculpted head with procedural noir face texture, eyebrows, stubble, styled dark hair & neck
- * - Open leather bomber jacket with lapels, collar, metallic zipper, belt & dark henley shirt
- * - Two-segment articulated arms (upper arm + elbow + forearm + hand) for realistic aim & swing
- * - Two-segment articulated legs (thigh + knee + calf + detailed boots) for fluid walk & sprint
- * - Detailed 9mm Pistol & Argentine FMK-3 Subfusil weapon models
+ * Stylized PS2 / Noir Porteño Protagonist (v2.1 Mobility & Physics Upgrade):
+ * - Smooth ground/air acceleration & deceleration inertia (vx, vz)
+ * - Responsive sprint, jump with mid-air pose, and Combat Dodge / Esquive (C or Ctrl)
+ * - Real Vehicle-Hit Knockback, Knockdown tumble & brief i-frames (never clips/sticks to hoods)
+ * - Oriented local-space vehicle pushout so walking next to parked cars is super clean
  */
 export class Player {
   constructor(scene) {
@@ -15,9 +14,11 @@ export class Player {
     this.x = -188;
     this.y = 0.28;
     this.z = 122;
+    this.vx = 0;
+    this.vz = 0;
     this.vy = 0;
     this.yaw = 0;
-    this.radius = 0.55;
+    this.radius = 0.52;
     this.grounded = true;
 
     this.health = 100;
@@ -35,6 +36,14 @@ export class Player {
     this.aimTimer = 0;
     this.damageFlash = 0;
 
+    // Dodge roll & vehicle impact knockdown states
+    this.dodgeTimer = 0;
+    this.dodgeCooldown = 0;
+    this.dodgeDirX = 0;
+    this.dodgeDirZ = 1;
+    this.knockdownTimer = 0;
+    this.hitVehicleCooldown = 0;
+
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
     this.scene.add(this.mesh);
@@ -46,32 +55,21 @@ export class Player {
     c.height = 128;
     const ctx = c.getContext('2d');
 
-    // Warm skin base
     ctx.fillStyle = '#d1a380';
     ctx.fillRect(0, 0, 128, 128);
-
-    // Subtle 5-o'clock noir stubble jaw shadow
     ctx.fillStyle = 'rgba(42, 32, 26, 0.28)';
     ctx.fillRect(14, 78, 100, 44);
-
-    // Eyebrows
     ctx.fillStyle = '#1d1714';
     ctx.fillRect(28, 42, 24, 5);
     ctx.fillRect(76, 42, 24, 5);
-
-    // Eyes
     ctx.fillStyle = '#f2f2f2';
     ctx.fillRect(32, 51, 18, 8);
     ctx.fillRect(78, 51, 18, 8);
     ctx.fillStyle = '#1b1d22';
     ctx.fillRect(38, 52, 8, 7);
     ctx.fillRect(82, 52, 8, 7);
-
-    // Subtle nose shadow
     ctx.fillStyle = 'rgba(110, 72, 48, 0.35)';
     ctx.fillRect(59, 54, 10, 24);
-
-    // Serious noir mouth line
     ctx.fillStyle = '#754b3a';
     ctx.fillRect(46, 94, 36, 4);
 
@@ -83,7 +81,6 @@ export class Player {
   _buildMesh() {
     const root = new THREE.Group();
 
-    // Ground contact shadow disc
     const shadowDisc = new THREE.Mesh(
       new THREE.CircleGeometry(0.56, 14),
       new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.44, depthWrite: false })
@@ -92,7 +89,10 @@ export class Player {
     shadowDisc.position.y = 0.03;
     root.add(shadowDisc);
 
-    // Materials
+    // Body pivot allows smooth forward roll & knockdown tilt without tipping the shadow disc
+    this.bodyPivot = new THREE.Group();
+    root.add(this.bodyPivot);
+
     const leatherMat = new THREE.MeshStandardMaterial({ color: 0x1a1e26, roughness: 0.44, metalness: 0.22 });
     const collarMat = new THREE.MeshStandardMaterial({ color: 0x11141a, roughness: 0.52 });
     const shirtMat = new THREE.MeshStandardMaterial({ color: 0x454e5c, roughness: 0.82 });
@@ -107,12 +107,10 @@ export class Player {
     const gunBodyMat = new THREE.MeshStandardMaterial({ color: 0x22262e, metalness: 0.78, roughness: 0.32 });
     const gunGripMat = new THREE.MeshStandardMaterial({ color: 0x141518, roughness: 0.85 });
 
-    // Articulated upper body group (allows subtle breathing & sprint lean!)
     this.upperBody = new THREE.Group();
     this.upperBody.position.y = 0.92;
-    root.add(this.upperBody);
+    this.bodyPivot.add(this.upperBody);
 
-    // Pelvis & Belt
     const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.25), jeansMat);
     pelvis.position.y = -0.02;
     this.upperBody.add(pelvis);
@@ -125,14 +123,12 @@ export class Player {
     buckle.position.set(0, 0.05, 0.14);
     this.upperBody.add(buckle);
 
-    // Tapered Torso (inner shirt + open leather jacket panels + raised collar)
     const innerTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.56, 8), shirtMat);
     innerTorso.scale.set(1.12, 1, 0.68);
     innerTorso.position.y = 0.34;
     innerTorso.castShadow = true;
     this.upperBody.add(innerTorso);
 
-    // Back & Side Leather Jacket Panels
     const jacketBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.58, 0.16), leatherMat);
     jacketBack.position.set(0, 0.34, -0.07);
     jacketBack.castShadow = true;
@@ -144,19 +140,16 @@ export class Player {
     lapelR.position.x = 0.17;
     this.upperBody.add(lapelL, lapelR);
 
-    // Subtle silver zipper edge
     const zipL = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.52, 0.02), metalMat);
     zipL.position.set(-0.08, 0.33, 0.145);
     const zipR = zipL.clone();
     zipR.position.x = 0.08;
     this.upperBody.add(zipL, zipR);
 
-    // Raised Porteño leather jacket collar
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.13, 10, 1, true), collarMat);
     collar.position.set(0, 0.65, -0.02);
     this.upperBody.add(collar);
 
-    // Neck + Sculpted Head with Face Texture + Layered Hair
     this.headGroup = new THREE.Group();
     this.headGroup.position.set(0, 0.66, 0);
     this.upperBody.add(this.headGroup);
@@ -171,15 +164,13 @@ export class Player {
     head.castShadow = true;
     this.headGroup.add(head);
 
-    // Styled swept-back dark hair crown & side volume
     const hairTop = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.11, 0.3), hairMat);
     hairTop.position.set(0, 0.39, -0.02);
     const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.24, 0.08), hairMat);
     hairBack.position.set(0, 0.26, -0.14);
     this.headGroup.add(hairTop, hairBack);
 
-    // ==================== TWO-SEGMENT ARTICULATED ARMS ====================
-    // Left Arm (Shoulder -> Upper Arm -> Elbow -> Forearm -> Hand)
+    // Two-segment articulated arms
     this.leftArm = new THREE.Group();
     this.leftArm.position.set(-0.32, 0.56, 0);
     this.upperBody.add(this.leftArm);
@@ -200,7 +191,6 @@ export class Player {
     lHand.position.y = -0.29;
     this.leftForearm.add(lLower, lHand);
 
-    // Right Arm (Shoulder -> Upper Arm -> Elbow -> Forearm -> Hand + Weapons)
     this.rightArm = new THREE.Group();
     this.rightArm.position.set(0.32, 0.56, 0);
     this.upperBody.add(this.rightArm);
@@ -221,7 +211,7 @@ export class Player {
     rHand.position.y = -0.29;
     this.rightForearm.add(rLower, rHand);
 
-    // Detailed 9mm Pistol
+    // 9mm Pistol
     this.pistolMesh = new THREE.Group();
     this.pistolMesh.position.set(0, -0.31, 0.08);
     const pSlide = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.07, 0.28), gunBodyMat);
@@ -232,7 +222,7 @@ export class Player {
     this.pistolMesh.add(pSlide, pGrip);
     this.rightForearm.add(this.pistolMesh);
 
-    // Detailed Argentine FMK-3 Subfusil SMG
+    // Argentine FMK-3 Subfusil
     this.smgMesh = new THREE.Group();
     this.smgMesh.position.set(0, -0.3, 0.1);
     const sRecv = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.44), gunBodyMat);
@@ -249,11 +239,11 @@ export class Player {
     this.smgMesh.visible = false;
     this.rightForearm.add(this.smgMesh);
 
-    // ==================== TWO-SEGMENT ARTICULATED LEGS ====================
+    // Two-segment articulated legs
     const makeLeg = (offsetX) => {
       const hip = new THREE.Group();
       hip.position.set(offsetX, 0.88, 0);
-      root.add(hip);
+      this.bodyPivot.add(hip);
 
       const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.082, 0.42, 8), jeansMat);
       thigh.position.y = -0.21;
@@ -296,6 +286,11 @@ export class Player {
   enterVehicle(vehicle) {
     this.inVehicle = vehicle;
     vehicle.driver = this;
+    this.vx = 0;
+    this.vz = 0;
+    this.vy = 0;
+    this.dodgeTimer = 0;
+    this.knockdownTimer = 0;
     this.mesh.visible = false;
   }
 
@@ -305,15 +300,19 @@ export class Player {
     v.driver = null;
     this.inVehicle = null;
 
-    const leftX = v.x + Math.cos(v.yaw) * (v.halfW + 1.15);
-    const leftZ = v.z - Math.sin(v.yaw) * (v.halfW + 1.15);
+    const leftX = v.x + Math.cos(v.yaw) * (v.halfW + 1.2);
+    const leftZ = v.z - Math.sin(v.yaw) * (v.halfW + 1.2);
     const res = collisions.resolveCircle(leftX, leftZ, this.radius);
 
     this.x = res.x;
     this.z = res.z;
     this.y = 0.28;
+    this.vx = v.vx * 0.25;
+    this.vz = v.vz * 0.25;
     this.vy = 0;
     this.yaw = v.yaw;
+    this.hitVehicleCooldown = 0.65;
+    this.bodyPivot.rotation.set(0, 0, 0);
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
@@ -347,6 +346,8 @@ export class Player {
     this.x = spawnX;
     this.y = 0.28;
     this.z = spawnZ;
+    this.vx = 0;
+    this.vz = 0;
     this.vy = 0;
     this.yaw = 0;
     this.health = this.maxHealth;
@@ -354,14 +355,59 @@ export class Player {
     this.alive = true;
     this.damageFlash = 0;
     this.aimTimer = 0;
+    this.dodgeTimer = 0;
+    this.dodgeCooldown = 0;
+    this.knockdownTimer = 0;
+    this.hitVehicleCooldown = 0;
+    this.bodyPivot.rotation.set(0, 0, 0);
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
   }
 
-  update(dt, input, camYaw, collisions, vehicles) {
+  /**
+   * Called when a moving vehicle hits the player on foot -> realistic knockback + tumble + damage.
+   */
+  _applyVehicleKnockback(vehicle, impactSpeed, onVehicleHit) {
+    const dx = this.x - vehicle.x;
+    const dz = this.z - vehicle.z;
+    const len = Math.hypot(dx, dz) || 1;
+    // Combine away-from-car normal + car velocity direction so player gets thrown off to the side/front!
+    const vLen = Math.hypot(vehicle.vx, vehicle.vz) || 1;
+    let pushX = (dx / len) * 0.68 + (vehicle.vx / vLen) * 0.55;
+    let pushZ = (dz / len) * 0.68 + (vehicle.vz / vLen) * 0.55;
+    const pLen = Math.hypot(pushX, pushZ) || 1;
+    pushX /= pLen;
+    pushZ /= pLen;
+
+    const launchSpeed = Math.min(18, 7.5 + impactSpeed * 0.62);
+    this.vx = pushX * launchSpeed;
+    this.vz = pushZ * launchSpeed;
+    this.vy = Math.min(6.8, 3.8 + impactSpeed * 0.16);
+    this.grounded = false;
+
+    this.knockdownTimer = 0.78;
+    this.hitVehicleCooldown = 1.15;
+    this.dodgeTimer = 0;
+
+    // Face toward the impact so knockdown tilts backward naturally
+    this.yaw = Math.atan2(-pushX, -pushZ);
+
+    const dmg = Math.min(34, Math.max(8, (impactSpeed - 3.5) * 1.65));
+    this.takeDamage(dmg);
+
+    // Slightly slow the hitting car on impact for tactile weight
+    vehicle.vx *= 0.85;
+    vehicle.vz *= 0.85;
+
+    if (onVehicleHit) onVehicleHit(vehicle, impactSpeed);
+  }
+
+  update(dt, input, camYaw, collisions, vehicles, onVehicleHit = null) {
     this.idleTime += dt;
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 3.5);
     if (this.aimTimer > 0) this.aimTimer = Math.max(0, this.aimTimer - dt);
+    if (this.dodgeCooldown > 0) this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
+    if (this.hitVehicleCooldown > 0) this.hitVehicleCooldown = Math.max(0, this.hitVehicleCooldown - dt);
 
     if (!this.alive) return;
 
@@ -373,6 +419,7 @@ export class Player {
       return;
     }
 
+    // Gather directional input relative to camera
     let forward = 0;
     let right = 0;
     if (input.isDown('KeyW') || input.isDown('ArrowUp')) forward += 1;
@@ -380,46 +427,99 @@ export class Player {
     if (input.isDown('KeyD') || input.isDown('ArrowRight')) right += 1;
     if (input.isDown('KeyA') || input.isDown('ArrowLeft')) right -= 1;
 
-    this.isMoving = forward !== 0 || right !== 0;
-    this.isSprinting = this.isMoving && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
-
-    const speed = this.isSprinting ? 10.6 : 6.2;
-
-    if (this.isMoving) {
+    let moveX = 0;
+    let moveZ = 0;
+    const hasInput = forward !== 0 || right !== 0;
+    if (hasInput) {
       const len = Math.hypot(forward, right);
-      forward /= len;
-      right /= len;
-
+      const nf = forward / len;
+      const nr = right / len;
       const fwdX = -Math.sin(camYaw);
       const fwdZ = -Math.cos(camYaw);
       const rgtX = Math.cos(camYaw);
       const rgtZ = -Math.sin(camYaw);
-
-      const moveX = fwdX * forward + rgtX * right;
-      const moveZ = fwdZ * forward + rgtZ * right;
-
-      this.x += moveX * speed * dt;
-      this.z += moveZ * speed * dt;
-
-      const targetYaw = this.aimTimer > 0 ? camYaw + Math.PI : Math.atan2(moveX, moveZ);
-      let diff = targetYaw - this.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.yaw += diff * Math.min(1, dt * 14);
-    } else if (this.aimTimer > 0) {
-      const targetYaw = camYaw + Math.PI;
-      let diff = targetYaw - this.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.yaw += diff * Math.min(1, dt * 18);
+      moveX = fwdX * nf + rgtX * nr;
+      moveZ = fwdZ * nf + rgtZ * nr;
     }
 
-    // Jump & gravity
-    if (this.grounded && input.wasPressed('Space')) {
-      this.vy = 7.4;
+    // Combat Dodge Roll (C or Left Ctrl) — great for dodging pursuing police cars!
+    if (
+      this.knockdownTimer <= 0 &&
+      this.dodgeTimer <= 0 &&
+      this.dodgeCooldown <= 0 &&
+      this.grounded &&
+      (input.wasPressed('KeyC') || input.wasPressed('ControlLeft'))
+    ) {
+      this.dodgeTimer = 0.36;
+      this.dodgeCooldown = 1.05;
+      if (hasInput) {
+        this.dodgeDirX = moveX;
+        this.dodgeDirZ = moveZ;
+      } else {
+        this.dodgeDirX = Math.sin(this.yaw);
+        this.dodgeDirZ = Math.cos(this.yaw);
+      }
+      this.yaw = Math.atan2(this.dodgeDirX, this.dodgeDirZ);
+      this.vx = this.dodgeDirX * 14.2;
+      this.vz = this.dodgeDirZ * 14.2;
+      this.vy = 2.8;
       this.grounded = false;
     }
-    this.vy -= 21.0 * dt;
+
+    // Horizontal Velocity Physics (Knockdown vs Dodge vs Smooth Ground/Air Inertia)
+    if (this.knockdownTimer > 0) {
+      this.knockdownTimer = Math.max(0, this.knockdownTimer - dt);
+      const drag = this.grounded ? 7.5 : 1.8;
+      this.vx *= Math.exp(-drag * dt);
+      this.vz *= Math.exp(-drag * dt);
+      this.isMoving = false;
+      this.isSprinting = false;
+    } else if (this.dodgeTimer > 0) {
+      this.dodgeTimer = Math.max(0, this.dodgeTimer - dt);
+      this.vx = this.dodgeDirX * 13.6;
+      this.vz = this.dodgeDirZ * 13.6;
+      this.isMoving = true;
+      this.isSprinting = true;
+    } else {
+      this.isSprinting = hasInput && (input.isDown('ShiftLeft') || input.isDown('ShiftRight'));
+      const maxSpd = this.isSprinting ? 11.4 : 6.7;
+      const targetVx = hasInput ? moveX * maxSpd : 0;
+      const targetVz = hasInput ? moveZ * maxSpd : 0;
+
+      const accelRate = this.grounded ? (hasInput ? 44 : 32) : 13;
+      const step = Math.min(1, accelRate * dt);
+      this.vx += (targetVx - this.vx) * step;
+      this.vz += (targetVz - this.vz) * step;
+
+      const curSpeed = Math.hypot(this.vx, this.vz);
+      this.isMoving = curSpeed > 0.45;
+
+      // Smooth rotation toward movement or weapon aim
+      if (this.aimTimer > 0) {
+        const targetYaw = camYaw + Math.PI;
+        let diff = targetYaw - this.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.yaw += diff * Math.min(1, dt * 18);
+      } else if (hasInput) {
+        const targetYaw = Math.atan2(moveX, moveZ);
+        let diff = targetYaw - this.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.yaw += diff * Math.min(1, dt * 15);
+      }
+
+      // Crisp Jump
+      if (this.grounded && input.wasPressed('Space')) {
+        this.vy = 8.1;
+        this.grounded = false;
+      }
+    }
+
+    // Integrate position + gravity
+    this.x += this.vx * dt;
+    this.z += this.vz * dt;
+    this.vy -= 23.0 * dt;
     this.y += this.vy * dt;
 
     const floorY = 0.28;
@@ -429,74 +529,150 @@ export class Player {
       this.grounded = true;
     }
 
+    // Static building/world collisions
     const res = collisions.resolveCircle(this.x, this.z, this.radius);
     this.x = res.x;
     this.z = res.z;
-
-    for (let i = 0; i < vehicles.length; i++) {
-      const v = vehicles[i];
-      if (v.exploded) continue;
-      const dx = this.x - v.x;
-      const dz = this.z - v.z;
-      const minD = this.radius + v.halfW * 1.05;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minD * minD && distSq > 1e-4) {
-        const dist = Math.sqrt(distSq);
-        const push = minD - dist;
-        this.x += (dx / dist) * push;
-        this.z += (dz / dist) * push;
+    if (res.hit) {
+      const vn = this.vx * res.normalX + this.vz * res.normalZ;
+      if (vn < 0) {
+        this.vx -= vn * res.normalX;
+        this.vz -= vn * res.normalZ;
       }
     }
 
-    // Fluid two-segment procedural limb & upper-body animation
-    const lerpRate = Math.min(1, dt * 14);
-    if (this.isMoving && this.grounded) {
-      this.walkCycle += dt * (this.isSprinting ? 13.5 : 9.2);
-      const s = Math.sin(this.walkCycle);
-      const amp = this.isSprinting ? 0.72 : 0.48;
+    // Oriented Box Collision against Vehicles + Real Moving-Car Knockback!
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (v.exploded) continue;
 
-      this.leftLeg.rotation.x = s * amp;
-      this.rightLeg.rotation.x = -s * amp;
-      // Natural knee bend when leg swings backward/up
-      this.leftKnee.rotation.x = Math.max(0, -s * amp * 1.15);
-      this.rightKnee.rotation.x = Math.max(0, s * amp * 1.15);
+      // Quick broadphase check
+      const dx = this.x - v.x;
+      const dz = this.z - v.z;
+      const maxReach = v.halfL + this.radius + 1.0;
+      if (dx * dx + dz * dz > maxReach * maxReach) continue;
 
-      // Subtle forward torso lean & vertical stride bob
-      this.upperBody.rotation.x += ((this.isSprinting ? 0.16 : 0.06) - this.upperBody.rotation.x) * lerpRate;
-      this.upperBody.position.y = 0.92 + Math.abs(Math.cos(this.walkCycle)) * (this.isSprinting ? 0.055 : 0.025);
+      // Transform player position into vehicle's local oriented space
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const localZ = dx * sinY + dz * cosY; // along vehicle length
+      const localX = dx * cosY - dz * sinY; // across vehicle width
 
-      if (this.aimTimer > 0) {
-        this.rightArm.rotation.x += (-1.42 - this.rightArm.rotation.x) * lerpRate;
-        this.rightForearm.rotation.x += (-0.12 - this.rightForearm.rotation.x) * lerpRate;
-        this.leftArm.rotation.x += (-0.85 - this.leftArm.rotation.x) * lerpRate;
-        this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
-      } else {
-        this.leftArm.rotation.x = -s * amp * 0.85;
-        this.rightArm.rotation.x = s * amp * 0.85;
-        this.leftForearm.rotation.x = -0.28 - Math.max(0, s * 0.45);
-        this.rightForearm.rotation.x = -0.28 - Math.max(0, -s * 0.45);
+      const boundX = v.halfW + this.radius;
+      const boundZ = v.halfL + this.radius;
+
+      if (Math.abs(localX) < boundX && Math.abs(localZ) < boundZ) {
+        const carSpeed = Math.hypot(v.vx, v.vz);
+
+        // Moving car hit! Trigger realistic knockback & tumble instead of sticking to car!
+        if (carSpeed > 4.6 && this.hitVehicleCooldown <= 0 && this.dodgeTimer <= 0) {
+          // Push outside footprint first so player isn't embedded
+          const penX = boundX - Math.abs(localX);
+          const penZ = boundZ - Math.abs(localZ);
+          if (penX < penZ) {
+            const sign = localX >= 0 ? 1 : -1;
+            this.x += cosY * penX * sign;
+            this.z -= sinY * penX * sign;
+          } else {
+            const sign = localZ >= 0 ? 1 : -1;
+            this.x += sinY * penZ * sign;
+            this.z += cosY * penZ * sign;
+          }
+          this._applyVehicleKnockback(v, carSpeed, onVehicleHit);
+        } else {
+          // Clean oriented pushout against parked or slow vehicles
+          const penX = boundX - Math.abs(localX);
+          const penZ = boundZ - Math.abs(localZ);
+          if (penX < penZ) {
+            const sign = localX >= 0 ? 1 : -1;
+            this.x += cosY * penX * sign;
+            this.z -= sinY * penX * sign;
+          } else {
+            const sign = localZ >= 0 ? 1 : -1;
+            this.x += sinY * penZ * sign;
+            this.z += cosY * penZ * sign;
+          }
+        }
       }
+    }
+
+    // ==================== PROCEDURAL BODY & LIMB ANIMATION ====================
+    const lerpRate = Math.min(1, dt * 15);
+    const speedMag = Math.hypot(this.vx, this.vz);
+
+    if (this.knockdownTimer > 0) {
+      // Knockback stumble / tumble tilt backward & recover smoothly
+      const t = this.knockdownTimer / 0.78;
+      this.bodyPivot.rotation.x = -Math.sin(t * Math.PI) * 1.15;
+      this.leftArm.rotation.x = -1.2;
+      this.rightArm.rotation.x = -1.2;
+      this.leftLeg.rotation.x = 0.55;
+      this.rightLeg.rotation.x = -0.35;
+    } else if (this.dodgeTimer > 0) {
+      // Dynamic forward combat roll / dive
+      const progress = 1 - this.dodgeTimer / 0.36;
+      this.bodyPivot.rotation.x = progress * Math.PI * 2;
+      this.leftLeg.rotation.x = 0.7;
+      this.rightLeg.rotation.x = 0.7;
+      this.leftKnee.rotation.x = 1.1;
+      this.rightKnee.rotation.x = 1.1;
     } else {
-      // Relaxed breathing idle / tactical aim pose
-      const breath = Math.sin(this.idleTime * 2.4) * 0.015;
-      this.upperBody.position.y = 0.92 + breath;
-      this.upperBody.rotation.x += (0 - this.upperBody.rotation.x) * lerpRate;
+      this.bodyPivot.rotation.x *= Math.exp(-16 * dt);
 
-      this.leftLeg.rotation.x *= 0.82;
-      this.rightLeg.rotation.x *= 0.82;
-      this.leftKnee.rotation.x *= 0.82;
-      this.rightKnee.rotation.x *= 0.82;
+      if (!this.grounded) {
+        // Mid-air jump pose
+        this.leftLeg.rotation.x += (-0.42 - this.leftLeg.rotation.x) * lerpRate;
+        this.rightLeg.rotation.x += (0.28 - this.rightLeg.rotation.x) * lerpRate;
+        this.leftKnee.rotation.x += (0.72 - this.leftKnee.rotation.x) * lerpRate;
+        this.rightKnee.rotation.x += (0.45 - this.rightKnee.rotation.x) * lerpRate;
+        this.leftArm.rotation.x += (-0.55 - this.leftArm.rotation.x) * lerpRate;
+        this.rightArm.rotation.x += (this.aimTimer > 0 ? -1.42 : -0.55 - this.rightArm.rotation.x) * lerpRate;
+      } else if (this.isMoving) {
+        const strideFreq = 7.0 + speedMag * 0.62;
+        this.walkCycle += dt * strideFreq;
+        const s = Math.sin(this.walkCycle);
+        const amp = Math.min(0.76, 0.25 + speedMag * 0.046);
 
-      if (this.aimTimer > 0) {
-        this.rightArm.rotation.x += (-1.48 - this.rightArm.rotation.x) * lerpRate;
-        this.rightForearm.rotation.x += (-0.08 - this.rightForearm.rotation.x) * lerpRate;
-        this.leftArm.rotation.x += (-1.1 - this.leftArm.rotation.x) * lerpRate;
-        this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
+        this.leftLeg.rotation.x = s * amp;
+        this.rightLeg.rotation.x = -s * amp;
+        this.leftKnee.rotation.x = Math.max(0, -s * amp * 1.15);
+        this.rightKnee.rotation.x = Math.max(0, s * amp * 1.15);
+
+        this.upperBody.rotation.x += ((this.isSprinting ? 0.18 : 0.06) - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.position.y = 0.92 + Math.abs(Math.cos(this.walkCycle)) * (this.isSprinting ? 0.055 : 0.025);
+
+        if (this.aimTimer > 0) {
+          this.rightArm.rotation.x += (-1.42 - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.12 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-0.85 - this.leftArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
+        } else {
+          this.leftArm.rotation.x = -s * amp * 0.85;
+          this.rightArm.rotation.x = s * amp * 0.85;
+          this.leftForearm.rotation.x = -0.28 - Math.max(0, s * 0.45);
+          this.rightForearm.rotation.x = -0.28 - Math.max(0, -s * 0.45);
+        }
       } else {
-        this.leftArm.rotation.x += (0.04 - this.leftArm.rotation.x) * lerpRate;
-        this.rightArm.rotation.x += (0.04 - this.rightArm.rotation.x) * lerpRate;
-        this.leftForearm.rotation.x += (-0.16 - this.leftForearm.rotation.x) * lerpRate;
-        this.rightForearm.rotation.x += (-0.16 - this.rightForearm.rotation.x) * lerpRate;
+        const breath = Math.sin(this.idleTime * 2.4) * 0.015;
+        this.upperBody.position.y = 0.92 + breath;
+        this.upperBody.rotation.x += (0 - this.upperBody.rotation.x) * lerpRate;
+
+        this.leftLeg.rotation.x *= 0.82;
+        this.rightLeg.rotation.x *= 0.82;
+        this.leftKnee.rotation.x *= 0.82;
+        this.rightKnee.rotation.x *= 0.82;
+
+        if (this.aimTimer > 0) {
+          this.rightArm.rotation.x += (-1.48 - this.rightArm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.08 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += (-1.1 - this.leftArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
+        } else {
+          this.leftArm.rotation.x += (0.04 - this.leftArm.rotation.x) * lerpRate;
+          this.rightArm.rotation.x += (0.04 - this.rightArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.16 - this.leftForearm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.16 - this.rightForearm.rotation.x) * lerpRate;
+        }
       }
     }
 
