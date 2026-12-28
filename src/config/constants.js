@@ -69,8 +69,8 @@ export const NITRO_CONFIG = {
   MAX: 100,
   DRAIN_PER_SEC: 36,
   REGEN_PER_SEC: 13,
-  BOOST_ACCEL: 24,
-  MAX_SPEED_MULT: 1.36
+  BOOST_ACCEL: 15,
+  MAX_SPEED_MULT: 1.28
 };
 
 export const RADIO_STATIONS = [

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Vehicle } from './Vehicle.js';
 import { ROAD_X, ROAD_Z, WORLD_MIN, WORLD_MAX } from '../world/CityBuilder.js';
+import { computeStreetWaypoint, computeSmartDriveControls } from './RoadNavigator.js';
 
 /**
  * Distinct pursuit roles with erratic human-like driving & real escape counterplay!
@@ -636,92 +637,61 @@ export class PoliceAI {
         continue;
       }
 
-      if (u.reverseTimer > 0) {
-        u.reverseTimer -= dt;
-        v.updatePhysics(dt, { throttle: -0.85, steer: u.roleIdx % 2 === 0 ? 0.85 : -0.85, handbrake: false }, collisions, onCrash);
-        continue;
-      }
-
-      if (Math.abs(v.speed) < 1.6 && dist > 13) {
-        u.stuckTimer += dt;
-        if (u.stuckTimer > 1.3) {
-          u.stuckTimer = 0;
-          u.reverseTimer = 0.85;
-        }
-      } else {
-        u.stuckTimer = Math.max(0, u.stuckTimer - dt);
-      }
-
-      // If evading (no LOS), police search toward LAST KNOWN position instead of cheating!
-      let targetX = unitSeesPlayer ? player.x : this.lastKnownX;
-      let targetZ = unitSeesPlayer ? player.z : this.lastKnownZ;
+      // Follow real Buenos Aires streets (allowing urgent sidewalk mount ONLY within 30m clear LOS!)
+      let destX = unitSeesPlayer ? player.x : this.lastKnownX;
+      let destZ = unitSeesPlayer ? player.z : this.lastKnownZ;
       if (unitSeesPlayer && player.inVehicle) {
-        const leadDist = Math.min(30, pSpd * role.leadTime);
+        const leadDist = Math.min(24, pSpd * role.leadTime);
         const lateralScale = dist > 20 ? 1.0 : dist / 20;
-        targetX += pFwdX * leadDist + pRightX * role.latOffset * lateralScale;
-        targetZ += pFwdZ * leadDist + pRightZ * role.latOffset * lateralScale;
+        destX += pFwdX * leadDist + pRightX * role.latOffset * lateralScale;
+        destZ += pFwdZ * leadDist + pRightZ * role.latOffset * lateralScale;
       }
+
+      const wp = computeStreetWaypoint(v, destX, destZ, collisions, true);
+      let targetX = wp.x;
+      let targetZ = wp.z;
 
       // Inter-police separation
-      let sepX = 0;
-      let sepZ = 0;
       for (let j = 0; j < this.units.length; j++) {
         if (i === j) continue;
         const other = this.units[j].vehicle;
         const odx = v.x - other.x;
         const odz = v.z - other.z;
         const oDist = Math.hypot(odx, odz);
-        if (oDist > 0.1 && oDist < 16.0) {
-          const push = ((16.0 - oDist) / 16.0) * 18.0;
-          sepX += (odx / oDist) * push;
-          sepZ += (odz / oDist) * push;
+        if (oDist > 0.1 && oDist < 14.0) {
+          const push = ((14.0 - oDist) / 14.0) * 12.0;
+          targetX += (odx / oDist) * push;
+          targetZ += (odz / oDist) * push;
         }
       }
-      targetX += sepX;
-      targetZ += sepZ;
 
-      let desiredYaw = Math.atan2(targetX - v.x, targetZ - v.z);
-      const fwdX = Math.sin(v.yaw);
-      const fwdZ = Math.cos(v.yaw);
-      const hitFront = collisions.raycastStatic(v.x, 1.0, v.z, fwdX, 0, fwdZ, 14);
-      if (hitFront) {
-        const leftYaw = v.yaw + 0.78;
-        const rightYaw = v.yaw - 0.78;
-        const hitL = collisions.raycastStatic(v.x, 1.0, v.z, Math.sin(leftYaw), 0, Math.cos(leftYaw), 16);
-        desiredYaw = hitL ? rightYaw : leftYaw;
+      const surgeFactor = 0.84 + Math.sin(u.surgePhase) * 0.16;
+      const starSpeedScale = 0.72 + Math.min(4, this.wantedStars) * 0.065;
+      let desiredSpd = v.spec.maxSpeed * starSpeedScale * surgeFactor;
+
+      if (unitSeesPlayer && playerSlowOrOnFoot && dist < deployRange + 4) {
+        desiredSpd = 3.2;
+      } else if (!unitSeesPlayer && Math.hypot(destX - v.x, destZ - v.z) < 14) {
+        desiredSpd = 6.5;
       }
 
-      let diff = desiredYaw - v.yaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-
-      // Erratic human pursuit steering wobble + occasional aggressive handbrake corner drift!
       const wobble = Math.sin(u.erraticPhase) * role.wobbleAmp + u.swerveBias;
-      const steer = Math.max(-1, Math.min(1, -diff * 2.1 + wobble));
-      const absDiff = Math.abs(diff);
-
-      const surgeFactor = 0.82 + Math.sin(u.surgePhase) * 0.18;
-      const starAggro = 0.72 + Math.min(4, this.wantedStars) * 0.05;
-      let throttle = starAggro * surgeFactor;
-
-      if (absDiff > 0.55) {
-        throttle *= Math.max(0.28, 1.0 - (absDiff - 0.55) * 0.75);
-      }
-
-      // Occasional dramatic police corner oversteer slide
-      let handbrake = absDiff > 0.88 && v.speed > 14;
-      if (unitSeesPlayer && playerSlowOrOnFoot) {
-        if (dist < deployRange + 3) {
-          throttle = v.speed > 3.5 ? -0.9 : 0.15;
-          handbrake = v.speed > 5.0;
-        } else if (dist < 26) {
-          throttle *= 0.65;
+      const controls = computeSmartDriveControls(
+        dt,
+        v,
+        u,
+        targetX,
+        targetZ,
+        desiredSpd,
+        collisions,
+        {
+          wobble,
+          allowHandbrakeDrift: true,
+          allowReverseUnstick: true
         }
-      } else if (!unitSeesPlayer && Math.hypot(targetX - v.x, targetZ - v.z) < 12) {
-        throttle = 0.25; // Slow search cruise at last known spot
-      }
+      );
 
-      v.updatePhysics(dt, { throttle, steer, handbrake }, collisions, onCrash);
+      v.updatePhysics(dt, controls, collisions, onCrash);
       v.x = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, v.x));
       v.z = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, v.z));
     }

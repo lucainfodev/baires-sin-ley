@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Vehicle } from './Vehicle.js';
 import { ROAD_X, ROAD_Z, WORLD_MIN, WORLD_MAX } from '../world/CityBuilder.js';
+import { computeStreetWaypoint, computeSmartDriveControls } from './RoadNavigator.js';
 
 // Shared geometries & materials for Paramedics (SAME 107), Firefighters (Bomberos) & Water Spray FX
 const RESPONDER_TORSO_GEO = new THREE.CylinderGeometry(0.2, 0.18, 0.62, 10);
@@ -236,38 +237,21 @@ export class EmergencyServices {
       return Math.abs(v.speed) < 1.8;
     }
 
-    if (unit.revTimer > 0) {
-      unit.revTimer -= dt;
-      v.updatePhysics(dt, { throttle: -0.8, steer: 0.75, handbrake: false }, collisions, onCrash);
-      return false;
-    }
+    // Drive along real streets, allowing urgent sidewalk pull-up ONLY in final 30m with clear LOS!
+    const wp = computeStreetWaypoint(v, tx, tz, collisions, true);
+    const desiredSpd = dist < stopDist + 16 ? 8.5 : v.spec.maxSpeed * 0.78;
+    const controls = computeSmartDriveControls(
+      dt,
+      v,
+      unit,
+      wp.x,
+      wp.z,
+      desiredSpd,
+      collisions,
+      { allowReverseUnstick: true }
+    );
 
-    if (Math.abs(v.speed) < 1.2) {
-      unit.stuckTimer += dt;
-      if (unit.stuckTimer > 1.35) {
-        unit.stuckTimer = 0;
-        unit.revTimer = 0.9;
-      }
-    } else {
-      unit.stuckTimer = Math.max(0, unit.stuckTimer - dt);
-    }
-
-    let desiredYaw = Math.atan2(dx, dz);
-    const fwdX = Math.sin(v.yaw);
-    const fwdZ = Math.cos(v.yaw);
-    if (collisions.raycastStatic(v.x, 1.0, v.z, fwdX, 0, fwdZ, 13)) {
-      const hitL = collisions.raycastStatic(v.x, 1.0, v.z, Math.sin(v.yaw + 0.75), 0, Math.cos(v.yaw + 0.75), 14);
-      desiredYaw = hitL ? v.yaw - 0.75 : v.yaw + 0.75;
-    }
-
-    let diff = desiredYaw - v.yaw;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    const steer = Math.max(-1, Math.min(1, -diff * 2.2));
-    let throttle = dist < stopDist + 14 ? 0.38 : 0.74;
-    if (Math.abs(diff) > 0.6) throttle *= 0.45;
-
-    v.updatePhysics(dt, { throttle, steer, handbrake: false }, collisions, onCrash);
+    v.updatePhysics(dt, controls, collisions, onCrash);
     v.x = Math.max(WORLD_MIN + 6, Math.min(WORLD_MAX - 6, v.x));
     v.z = Math.max(WORLD_MIN + 6, Math.min(WORLD_MAX - 6, v.z));
     return false;

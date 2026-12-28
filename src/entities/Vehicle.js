@@ -16,12 +16,12 @@ export const VEHICLE_SPECS = {
     width: 1.98,
     length: 4.68,
     height: 1.48,
-    maxSpeed: 31,
-    accel: 19,
-    brake: 30,
-    turnRate: 2.35,
+    maxSpeed: 21.5,
+    accel: 12.5,
+    brake: 24,
+    turnRate: 2.25,
     driftGrip: 2.6,
-    grip: 7.5,
+    grip: 7.8,
     mass: 1.25,
     maxHp: 150,
     plate: 'FAL 504',
@@ -32,28 +32,44 @@ export const VEHICLE_SPECS = {
     width: 1.92,
     length: 4.46,
     height: 1.46,
-    maxSpeed: 35,
-    accel: 24,
-    brake: 34,
-    turnRate: 2.75,
+    maxSpeed: 23.0,
+    accel: 14.5,
+    brake: 26,
+    turnRate: 2.55,
     driftGrip: 2.4,
-    grip: 8.4,
+    grip: 8.5,
     mass: 1.05,
-    maxHp: 120,
+    maxHp: 125,
     plate: 'TAX 201',
     colors: [0x12141a]
+  },
+  suv: {
+    name: 'SUV 4×4 (SW4 / Cherokee)',
+    width: 2.12,
+    length: 4.86,
+    height: 1.84,
+    maxSpeed: 22.0,
+    accel: 13.0,
+    brake: 24,
+    turnRate: 2.1,
+    driftGrip: 2.8,
+    grip: 7.4,
+    mass: 1.95,
+    maxHp: 215,
+    plate: 'SUV 404',
+    colors: [0x1c2530, 0x2c4034, 0x5c2426, 0x525a66, 0x6b5c44]
   },
   sport: {
     name: 'Deportivo Tuned',
     width: 2.1,
     length: 4.58,
     height: 1.24,
-    maxSpeed: 44,
-    accel: 30,
-    brake: 38,
-    turnRate: 2.95,
+    maxSpeed: 30.5,
+    accel: 20.5,
+    brake: 32,
+    turnRate: 2.85,
     driftGrip: 1.85,
-    grip: 8.8,
+    grip: 9.0,
     mass: 1.0,
     maxHp: 115,
     plate: 'GTI 999',
@@ -64,14 +80,14 @@ export const VEHICLE_SPECS = {
     width: 2.02,
     length: 4.72,
     height: 1.5,
-    maxSpeed: 35,
-    accel: 23,
-    brake: 35,
-    turnRate: 2.55,
-    driftGrip: 2.25,
-    grip: 8.0,
+    maxSpeed: 24.5,
+    accel: 15.8,
+    brake: 28,
+    turnRate: 2.45,
+    driftGrip: 2.3,
+    grip: 8.2,
     mass: 1.4,
-    maxHp: 145,
+    maxHp: 150,
     plate: 'PFA 911',
     colors: [0xe6ebf2]
   },
@@ -80,14 +96,14 @@ export const VEHICLE_SPECS = {
     width: 2.18,
     length: 5.14,
     height: 1.82,
-    maxSpeed: 28,
-    accel: 17,
-    brake: 26,
-    turnRate: 2.05,
+    maxSpeed: 19.5,
+    accel: 11.2,
+    brake: 22,
+    turnRate: 1.95,
     driftGrip: 2.8,
-    grip: 6.8,
-    mass: 2.1,
-    maxHp: 210,
+    grip: 7.0,
+    mass: 2.15,
+    maxHp: 215,
     plate: 'F10 404',
     colors: [0x783822, 0x334b60, 0x5d5c4e, 0x264230]
   },
@@ -96,10 +112,10 @@ export const VEHICLE_SPECS = {
     width: 2.46,
     length: 8.95,
     height: 2.98,
-    maxSpeed: 26,
-    accel: 14,
-    brake: 24,
-    turnRate: 1.65,
+    maxSpeed: 15.5,
+    accel: 8.5,
+    brake: 18,
+    turnRate: 1.55,
     driftGrip: 3.4,
     grip: 7.8,
     mass: 3.5,
@@ -112,12 +128,12 @@ export const VEHICLE_SPECS = {
     width: 0.88,
     length: 2.24,
     height: 1.18,
-    maxSpeed: 42,
-    accel: 32,
-    brake: 38,
-    turnRate: 3.35,
+    maxSpeed: 27.0,
+    accel: 21.0,
+    brake: 30,
+    turnRate: 3.15,
     driftGrip: 3.0,
-    grip: 9.6,
+    grip: 9.8,
     mass: 0.42,
     maxHp: 75,
     plate: 'MOT 150',
@@ -129,10 +145,10 @@ export const VEHICLE_SPECS = {
     width: 2.16,
     length: 5.5,
     height: 2.38,
-    maxSpeed: 33,
-    accel: 21,
-    brake: 32,
-    turnRate: 2.35,
+    maxSpeed: 21.0,
+    accel: 13.0,
+    brake: 24,
+    turnRate: 2.15,
     driftGrip: 2.8,
     grip: 7.8,
     mass: 1.85,
@@ -145,10 +161,10 @@ export const VEHICLE_SPECS = {
     width: 2.42,
     length: 7.45,
     height: 2.85,
-    maxSpeed: 30,
-    accel: 17,
-    brake: 26,
-    turnRate: 1.85,
+    maxSpeed: 18.0,
+    accel: 10.2,
+    brake: 20,
+    turnRate: 1.75,
     driftGrip: 3.1,
     grip: 7.5,
     mass: 3.15,
@@ -586,6 +602,8 @@ export class Vehicle {
       this._buildFiretruckBody(this.bodyPivot, w, l);
     } else if (this.type === 'pickup') {
       this._buildPickupBody(this.bodyPivot, w, l);
+    } else if (this.type === 'suv') {
+      this._buildSuvBody(this.bodyPivot, w, l);
     } else if (this.type === 'sport') {
       this._buildSportBody(this.bodyPivot, w, l);
     } else {
@@ -1145,6 +1163,82 @@ export class Vehicle {
     const plateMat = makePlateMaterial(this.spec.plate);
     const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.24), plateMat);
     plateR.position.set(0, 0.72, -hl - 0.03);
+    plateR.rotation.y = Math.PI;
+    g.add(plateR);
+  }
+
+  /**
+   * Sculpted Argentine SUV 4×4 (SW4 / Cherokee style) with elevated chassis,
+   * full-length transparent cabin, roof luggage rails, running boards, front grille guard
+   * & rear tailgate spare tire!
+   */
+  _buildSuvBody(g, w, l) {
+    const hl = l * 0.5;
+    const lowerGeo = buildExtrudedProfile(
+      'suv_lower',
+      [
+        [-hl, 0.44],
+        [hl, 0.42],
+        [hl, 1.02],
+        [hl - 0.18, 1.14],
+        [hl * 0.34, 1.16],
+        [-hl + 0.06, 1.16],
+        [-hl, 1.04]
+      ],
+      w,
+      0.07
+    );
+    const body = new THREE.Mesh(lowerGeo, this.bodyMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    // Full-length 3-row transparent cabin greenhouse!
+    this._addTransparentCabin(g, w, hl * 0.36, -hl + 0.14, 1.14, 1.84, this.bodyMat, true);
+    this._addDeformableHoodAndDents(g, w, 1.15, hl - 0.14, hl * 0.56);
+
+    // Roof luggage rails + crossbars
+    for (const sx of [-w * 0.32, w * 0.32]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, l * 0.44), DARK_TRIM_MAT);
+      rail.position.set(sx, 1.91, -0.35);
+      g.add(rail);
+    }
+    for (const cz of [-1.05, 0.25]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w * 0.66, 0.045, 0.07), DARK_TRIM_MAT);
+      bar.position.set(0, 1.94, cz);
+      g.add(bar);
+    }
+
+    // Side running boards (estribos) & mirrors
+    for (const s of [-1, 1]) {
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, l * 0.48), DARK_TRIM_MAT);
+      board.position.set(s * (w * 0.52), 0.42, 0.0);
+      const mir = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.13, 0.16), DARK_TRIM_MAT);
+      mir.position.set(s * (w * 0.53), 1.24, hl * 0.3);
+      g.add(board, mir);
+    }
+
+    // Front brush guard + slatted grille + rear tailgate-mounted spare tire!
+    this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.22, 0.24), DARK_TRIM_MAT);
+    this.frontBumper.position.set(0, 0.5, hl + 0.08);
+    this.rearBumper = this.frontBumper.clone();
+    this.rearBumper.position.z = -hl - 0.08;
+    const guardBar = new THREE.Mesh(new THREE.BoxGeometry(w * 0.56, 0.06, 0.06), CHROME_MAT);
+    guardBar.position.set(0, 0.88, hl + 0.18);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.54, 0.34, 0.08), DARK_TRIM_MAT);
+    grille.position.set(0, 0.84, hl + 0.02);
+
+    const spareTire = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.22, 16), WHEEL_MAT);
+    spareTire.rotation.x = Math.PI / 2;
+    spareTire.position.set(0, 1.02, -hl - 0.14);
+    const spareHub = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.24, 12), DARK_TRIM_MAT);
+    spareHub.rotation.x = Math.PI / 2;
+    spareHub.position.set(0, 1.02, -hl - 0.14);
+    g.add(this.frontBumper, this.rearBumper, guardBar, grille, spareTire, spareHub);
+
+    const plateMat = makePlateMaterial(this.spec.plate);
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.22), plateMat);
+    plateR.position.set(-0.55, 0.78, -hl - 0.03);
     plateR.rotation.y = Math.PI;
     g.add(plateR);
   }

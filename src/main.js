@@ -163,11 +163,13 @@ class Game {
     const presets = [
       { type: 'taxi', x: gx - 8, z: gz + 20, yaw: Math.PI / 2 },
       { type: 'sedan', x: gx + 9, z: gz + 20, yaw: -Math.PI / 2 },
+      { type: 'suv', x: gx + 14, z: gz + 10, yaw: 0, color: 0x1c2530 },
       { type: 'moto', x: gx - 2, z: gz + 17, yaw: 0, color: 0xb81d24 },
       { type: 'pickup', x: gx - 12, z: gz + 8, yaw: 0 },
       { type: 'sport', x: -116, z: -80, yaw: Math.PI / 2, color: 0x1c54b8 },
       { type: 'police', x: -64, z: 0, yaw: Math.PI / 2 },
       { type: 'pickup', x: 244, z: 62, yaw: Math.PI },
+      { type: 'suv', x: LANDMARKS.RESIDENCIAL_BELGRANO.x - 14, z: LANDMARKS.RESIDENCIAL_BELGRANO.z + 24, yaw: 0, color: 0x2c4034 },
       { type: 'moto', x: LANDMARKS.RESIDENCIAL_BELGRANO.x + 14, z: LANDMARKS.RESIDENCIAL_BELGRANO.z + 24, yaw: Math.PI, color: 0x1b4e8c },
       { type: 'pickup', x: LANDMARKS.CAMPO_ESTANCIA.x + 2, z: LANDMARKS.CAMPO_ESTANCIA.z + 18, yaw: Math.PI / 2, color: 0x783822 },
       { type: 'moto', x: LANDMARKS.CAMPO_ESTANCIA.x - 10, z: LANDMARKS.CAMPO_ESTANCIA.z + 16, yaw: 0, color: 0xd47d17 },
