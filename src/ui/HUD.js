@@ -45,7 +45,13 @@ export class HUD {
       <div class="hud-top-left">
         <div class="hud-top-left-bar">
           <div class="hud-district" id="hud-district">BARRIO BOEDO / EL GALPÓN</div>
-          <button class="hud-settings-btn" id="hud-settings-btn" title="Ajustes y Calidad (ESC)">⚙ AJUSTES (ESC)</button>
+          <button class="hud-settings-btn" id="hud-settings-btn" title="Ajustes y Mapa (ESC)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1-2 2-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21h-3v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1-2-2 .1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3v-3h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1 2-2 .1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3h3v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1 2 2-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21v3h-.2a1.7 1.7 0 0 0-1.5 1z"></path>
+            </svg>
+            PAUSA (ESC)
+          </button>
         </div>
         <div class="hud-atmosphere-tag" id="hud-atmo">NOCHE · LLOVIZNA</div>
         <div class="hud-fps" id="hud-fps">60 FPS</div>

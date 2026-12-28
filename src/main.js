@@ -79,22 +79,27 @@ class Game {
       this.police
     );
 
-    this.menu = new Menu(this.uiRoot, {
-      onStart: () => this.startGame(),
+    this.menu = new Menu(this.uiRoot, this.minimapData, {
+      onContinue: () => this.startGame(true),
+      onNewGame: () => this.startGame(false),
       onRestart: () => this.restartAfterEnd(),
       onResume: () => this.resumeGame(),
+      onReturnToTitle: () => this.returnToTitle(),
+      getSavedSummary: () => this.getSavedSummary(),
+      getVenues: () => this.interiors.venues,
       onQualityChange: (q) => {
         const preset = this.engine.applyQuality(q);
         this.city.setQualityRainRatio(preset.rainRatio);
       },
       onTimeChange: (t) => this.engine.setTimeMode(t),
       onWeatherChange: (w) => this.engine.setWeatherMode(w),
-      onToggleFps: () => {
-        this.showFps = !this.showFps;
-        this.hud.setFpsVisible(this.showFps);
-        return this.showFps;
+      onSetFps: (flag) => {
+        this.showFps = flag;
+        this.hud.setFpsVisible(flag);
       },
-      onToggleMute: () => this.audio.toggleMute()
+      onSetMuted: (flag) => {
+        if (this.audio.muted !== flag) this.audio.toggleMute();
+      }
     });
 
     window.addEventListener('keydown', (e) => {
@@ -164,20 +169,72 @@ class Game {
     }
   }
 
-  startGame() {
+  getSavedSummary() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      return {
+        money: Number(d.money) || 0,
+        missionsCompleted: Number(d.missionsCompleted) || 0
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  getPauseSnapshot() {
+    const waypoints = this.activities.taxiActive && this.activities.getTaxiWaypoint()
+      ? [this.activities.getTaxiWaypoint()]
+      : this.missions.getMinimapWaypoints();
+    return {
+      player: this.player,
+      indoors: this.interiors.isIndoors(),
+      money: this.player.money,
+      missionsCompleted: this.missions.missionsCompleted,
+      shotgunUnlocked: this.weapons.shotgunUnlocked,
+      pendingRent: this.interiors.pendingRent,
+      taxiFares: this.activities.taxiFaresCompleted,
+      venues: this.interiors.venues,
+      waypoints
+    };
+  }
+
+  startGame(loadSave = false) {
     this.audio.unlock();
     this.state = GAME_STATES.PLAYING;
     this.input.setEnabled(true);
     this.hud.setVisible(true);
+    if (this.interiors.isIndoors()) {
+      this.interiors.exitVenue(this.player);
+    }
+    this.police.reset();
+    this.activities.stopTaxiMode();
     this.player.reset(LANDMARKS.GARAGE.x, LANDMARKS.GARAGE.z + 24);
     this.engine.camYaw = 0;
     this.city.forceLoadAround(this.player.x, this.player.z);
 
-    if (this.loadProgressIfPresent()) {
+    if (loadSave && this.loadProgressIfPresent()) {
       this.missions.prepareCurrentMissionStart();
     } else {
+      this.player.money = 0;
+      this.weapons.shotgunUnlocked = false;
+      this.weapons.switchWeapon('pistol', this.player);
+      this.player.applyOutfitIndex(0);
       this.missions.startCampaign();
     }
+  }
+
+  returnToTitle() {
+    if (this.interiors.isIndoors()) {
+      this.interiors.exitVenue(this.player);
+    }
+    this.state = GAME_STATES.MENU;
+    this.input.setEnabled(false);
+    this.hud.setVisible(false);
+    this.audio.updateContinuous(0.016, false, 0, false, false, false);
+    this.city.forceLoadAround(0, 0);
+    this.menu.showTitle();
   }
 
   pauseGame() {
@@ -185,7 +242,7 @@ class Game {
     this.state = GAME_STATES.PAUSED;
     this.input.setEnabled(false);
     this.audio.updateContinuous(0.016, false, 0, false, false, false);
-    this.menu.showPause(this.audio.muted);
+    this.menu.showPause(this.audio.muted, this.getPauseSnapshot());
   }
 
   resumeGame() {
