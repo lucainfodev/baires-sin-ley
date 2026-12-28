@@ -14,7 +14,7 @@ const POLICE_ROLES = [
   { name: 'blocker', speedMult: 0.84, accelMult: 0.82, leadTime: 1.55, latOffset: 3.5, standOff: 18.0, wobbleAmp: 0.2 }
 ];
 
-// Shared PFA Officer Accessories (sculpted human anatomy comes from HUMAN_GEO!)
+// Shared FPF (Fuerza Policial Federal) Officer Accessories (sculpted human anatomy comes from HUMAN_GEO!)
 const COP_CAP_TOP_GEO = new THREE.CylinderGeometry(0.155, 0.132, 0.085, 14);
 const COP_CAP_BRIM_GEO = new THREE.BoxGeometry(0.2, 0.022, 0.14);
 const COP_GUN_GEO = new THREE.BoxGeometry(0.052, 0.082, 0.29);
@@ -31,7 +31,7 @@ const COP_MARKER_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35
 const COP_SHADOW_MAT = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false });
 
 /**
- * Uniformed Argentine Federal Police Officer (On Foot):
+ * Uniformed Fuerza Policial Federal (FPF) Officer (On Foot):
  * Exits patrol cars near the player, sprints in pursuit, fires 9mm on 2+ stars,
  * tackles the player to the asphalt on close contact, and kneels to handcuff them!
  */
@@ -723,7 +723,7 @@ export class PoliceAI {
       v.z = Math.max(WORLD_MIN + 4, Math.min(WORLD_MAX - 4, v.z));
     }
 
-    // 2. Update On-Foot Federal Police Officers (Sprint, Shoot & Tackle-Arrest!)
+    // 2. Update On-Foot Fuerza Policial Federal (FPF) Officers (Sprint, Shoot & Tackle-Arrest!)
     let officerTackled = null;
     for (let i = this.officers.length - 1; i >= 0; i--) {
       const o = this.officers[i];

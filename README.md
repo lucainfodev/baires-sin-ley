@@ -4,7 +4,7 @@ Videojuego 3D de mundo abierto en tercera persona estilo **GTA III**, ambientado
 
 ## Características v2.0
 - **Ciudad viva porteña (608m × 608m, 100% instanciada para 60 FPS):** Av. 9 de Julio y Corrientes con el **Obelisco**, **Plaza Porteña**, **Taller El Ruso**, **Callejón del Sur**, **Puerto / Dársena Sur**, bocas de **SUBTE Línea B**, puestos de diarios verdes, paradas de colectivo, tachos, árboles de vereda y semáforos funcionales.
-- **6 vehículos argentinos procedurales manejables:** Sedán Clásico (Falcon / 504), Taxi Porteño, Deportivo Tuned, Patrullero Federal con balizas, Camioneta F100 y **Colectivo Porteño (Línea 60)**.
+- **Vehículos argentinos procedurales manejables:** Sedán Clásico (Falcon / 504), Taxi Porteño, Deportivo Tuned, SUV 4x4, Patrullero FPF (Fuerza Policial Federal) con balizas, Camioneta F100, Moto Urbana 150cc, Ambulancia SAME 107, Autobomba Bomberos y **Colectivo Porteño (Línea 60)**.
 - **Conducción y Taller El Ruso:** Nitro/Turbo con `Shift`, **Chapa y Pintura (`$500`, tecla `G`)** para reparar/repintar/borrar estrellas y **Tuning Motor + Blindaje (`$2.500`, tecla `U`)**.
 - **Radio Porteña Procedural (`R`) y Bocina (`H`):** 3 emisoras sintetizadas en vivo (*Tango Noir 98.3*, *Rock Nacional 101.5*, *Ritmo 2001 104.9*) + silencio rápido con `M`.
 - **Modo Taxista (`T` en un Taxi)**, **pickups de Salud/Chaleco** y **GPS real siguiendo calles** con distancia en metros en el HUD.

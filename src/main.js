@@ -299,7 +299,7 @@ class Game {
     this.weapons.refillMagazines();
     this.activities.stopTaxiMode();
 
-    // Classic GTA Respawn: BAJADO -> Hospital Porteño (SAME), EN CANA -> Comisaría 1ª (PFA)!
+    // Classic GTA Respawn: BAJADO -> Hospital Porteño (SAME), EN CANA -> Comisaría 1ª (FPF)!
     const isBusted = this.lastEndType === 'busted';
     const spawnPt = isBusted
       ? { x: LANDMARKS.COMISARIA.spawnX, z: LANDMARKS.COMISARIA.spawnZ }
@@ -310,10 +310,10 @@ class Game {
       const bail = Math.min(this.player.money, 1000);
       this.player.money -= bail;
       this.hud.showSubtitle(
-        'COMISARÍA 1ª · PFA:',
+        'COMISARÍA 1ª · FPF:',
         bail > 0
-          ? `Te largaron bajo fianza (-$${bail.toLocaleString('es-AR')} ARS). Cuidate de la Federal.`
-          : 'Te soltaron de la Comisaría 1ª. Dejá de buscar quilombo.'
+          ? `Te largaron bajo fianza (-$${bail.toLocaleString('es-AR')} ARS). Cuidate de la FPF.`
+          : 'Te soltaron de la Comisaría 1ª (FPF). Dejá de buscar quilombo.'
       );
     } else {
       const fee = Math.min(this.player.money, 500);

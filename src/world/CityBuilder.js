@@ -62,7 +62,7 @@ export const LANDMARKS = {
   CAMPO_ESTANCIA: { x: -404, z: -44, label: 'Estancia La Pampa' },
   CAMPO_GALPON: { x: -404, z: -32, label: 'Galpón Rural' },
   HOSPITAL: { x: -116, z: 116, spawnX: -116, spawnZ: 138, label: 'Hospital Porteño (SAME)' },
-  COMISARIA: { x: 116, z: -188, spawnX: 116, spawnZ: -166, label: 'Comisaría 1ª (PFA)' }
+  COMISARIA: { x: 116, z: -188, spawnX: 116, spawnZ: -166, label: 'Comisaría 1ª (FPF)' }
 };
 
 export function getDistrictName(x, z) {
@@ -1255,7 +1255,7 @@ export class CityBuilder {
           hospLight.position.set(b.cx, 7.5, b.cz + 10);
           group.add(hospLight);
         } else if (type === 'comisaria') {
-          // Comisaría 1ª Policía Federal — institutional dark navy/stone headquarters + blue beacons!
+          // Comisaría 1ª Fuerza Policial Federal (FPF) — institutional dark navy/stone headquarters + blue beacons!
           const polMat = new THREE.MeshStandardMaterial({ color: 0x22385c, roughness: 0.68, metalness: 0.14 });
           disposableMats.push(polMat);
           const pGeo = new THREE.BoxGeometry(42, 13, 24);
@@ -1280,7 +1280,7 @@ export class CityBuilder {
             group.add(lamp);
           }
 
-          addNeon(b.cx, 6.8, b.cz + 2.25, 0, { text: 'COMISARÍA 1ª · PFA', bg: '#0c1b36', fg: '#68b8ff', bd: '#3f96eb' }, 13.5, 2.2);
+          addNeon(b.cx, 6.8, b.cz + 2.25, 0, { text: 'COMISARÍA 1ª · FPF', bg: '#0c1b36', fg: '#68b8ff', bd: '#3f96eb' }, 13.5, 2.2);
           const polLight = new THREE.PointLight(0x5caeff, 3.6, 46, 1.45);
           polLight.position.set(b.cx, 7.5, b.cz + 10);
           group.add(polLight);

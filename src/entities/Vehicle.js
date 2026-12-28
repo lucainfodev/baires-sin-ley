@@ -76,7 +76,7 @@ export const VEHICLE_SPECS = {
     colors: [0xc91e2b, 0x1855c4, 0xd97d16]
   },
   police: {
-    name: 'Patrullero Federal',
+    name: 'Patrullero FPF',
     width: 2.02,
     length: 4.72,
     height: 1.5,
@@ -88,7 +88,7 @@ export const VEHICLE_SPECS = {
     grip: 8.2,
     mass: 1.4,
     maxHp: 150,
-    plate: 'PFA 911',
+    plate: 'FPF 911',
     colors: [0xe6ebf2]
   },
   pickup: {

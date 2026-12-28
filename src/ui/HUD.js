@@ -129,7 +129,7 @@ export class HUD {
         <div class="ch-reload-track" id="hud-ch-reload"><div class="ch-reload-fill" id="hud-ch-reload-fill"></div></div>
       </div>
       <div class="hud-arrest-bar" id="hud-arrest-bar">
-        <div class="hud-arrest-label">¡ALTO! POLICÍA — ARRESTANDO...</div>
+        <div class="hud-arrest-label">¡ALTO! FPF — ARRESTANDO...</div>
         <div class="hud-arrest-track"><div class="hud-arrest-fill" id="hud-arrest-fill"></div></div>
       </div>
       <div class="hud-interact-prompt" id="hud-interact"></div>
@@ -377,7 +377,7 @@ export class HUD {
       if (lbl) {
         lbl.textContent = police.arrestSequence
           ? '¡ALTO! QUEDÁS DETENIDO — ESPOSANDO...'
-          : '¡ALTO! POLICÍA — ARRESTANDO...';
+          : '¡ALTO! FPF — ARRESTANDO...';
       }
     }
 
@@ -663,7 +663,7 @@ export class HUD {
       ctx.fillText(ci.label, ix, iy + 0.5);
     }
 
-    // On-foot Federal Police Officers on Minimap (flashing red/blue dots)
+    // On-foot FPF Officers on Minimap (flashing red/blue dots)
     const copBlink = Math.floor(performance.now() / 160) % 2 === 0;
     for (let i = 0; i < police.officers.length; i++) {
       const cop = police.officers[i];
