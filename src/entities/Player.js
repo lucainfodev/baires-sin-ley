@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HUMAN_GEO, HUMAN_FACES } from './CharacterMeshLib.js';
 
 /**
  * Stylized PS2 / Noir Porteño Protagonist (v2.1 Mobility & Physics Upgrade):
@@ -51,88 +52,13 @@ export class Player {
     this.reloadAnimTimer = 0;
     this.reloadAnimDur = 1.0;
     this.landingSquash = 0;
+    this.jumpLeadSide = 1;
     this.prevYaw = 0;
     this.turnBank = 0;
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
     this.scene.add(this.mesh);
-  }
-
-  _makeFaceTexture() {
-    const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 256;
-    const ctx = c.getContext('2d');
-
-    // Warm realistic Porteño skin tone with subtle cheekbone & jaw gradient
-    const bg = ctx.createLinearGradient(0, 0, 0, 256);
-    bg.addColorStop(0, '#d8aa86');
-    bg.addColorStop(0.65, '#cfa07b');
-    bg.addColorStop(1, '#ba8b68');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, 256, 256);
-
-    // Subtle cheekbone contour shading
-    ctx.fillStyle = 'rgba(130, 78, 52, 0.16)';
-    ctx.beginPath();
-    ctx.ellipse(66, 138, 28, 16, -0.2, 0, Math.PI * 2);
-    ctx.ellipse(190, 138, 28, 16, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Realistic 5-o'clock Porteño stubble around jawline & chin
-    ctx.fillStyle = 'rgba(32, 24, 18, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(128, 198, 92, 54, 0, 0, Math.PI * 2);
-    ctx.fill();
-    for (let i = 0; i < 240; i++) {
-      const rx = 50 + ((i * 53) % 156);
-      const ry = 162 + ((i * 37) % 72);
-      ctx.fillStyle = 'rgba(24, 18, 14, 0.34)';
-      ctx.fillRect(rx, ry, 2, 2);
-    }
-
-    // Defined sculpted dark eyebrows
-    ctx.fillStyle = '#191310';
-    ctx.fillRect(54, 82, 48, 9);
-    ctx.fillRect(154, 82, 48, 9);
-
-    // Detailed eyes with sclera, dark iris, pupil & specular catchlight!
-    for (const ex of [78, 178]) {
-      ctx.fillStyle = 'rgba(55, 34, 24, 0.32)';
-      ctx.fillRect(ex - 20, 96, 40, 20);
-      ctx.fillStyle = '#f0eee8';
-      ctx.beginPath();
-      ctx.ellipse(ex, 106, 17, 8, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#2d2219';
-      ctx.beginPath();
-      ctx.arc(ex, 106, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#0d0d10';
-      ctx.beginPath();
-      ctx.arc(ex, 106, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(ex + 2, 102, 2.5, 2.5);
-    }
-
-    // Nose bridge shadow & nostrils
-    ctx.fillStyle = 'rgba(110, 68, 45, 0.28)';
-    ctx.fillRect(120, 106, 16, 44);
-    ctx.fillStyle = 'rgba(72, 42, 28, 0.5)';
-    ctx.fillRect(114, 150, 9, 5);
-    ctx.fillRect(133, 150, 9, 5);
-
-    // Natural upper & lower lips
-    ctx.fillStyle = '#825040';
-    ctx.fillRect(96, 184, 64, 6);
-    ctx.fillStyle = '#a46b58';
-    ctx.fillRect(102, 190, 52, 7);
-
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
   }
 
   _buildMesh() {
@@ -159,8 +85,8 @@ export class Player {
     this.shirtMat = shirtMat;
     this.outfitIndex = 0;
     const jeansMat = new THREE.MeshStandardMaterial({ color: 0x2c4b68, roughness: 0.84 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.72 });
-    const faceMat = new THREE.MeshStandardMaterial({ map: this._makeFaceTexture(), roughness: 0.72 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd5a682, roughness: 0.7 });
+    const faceMat = HUMAN_FACES.maleStubble[0];
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x171310, roughness: 0.88 });
     const beltMat = new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.6 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xbec6d2, metalness: 0.85, roughness: 0.25 });
@@ -256,9 +182,8 @@ export class Player {
     neck.position.y = 0.06;
     this.headGroup.add(neck);
 
-    const headSphere = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 16), faceMat);
-    headSphere.scale.set(0.88, 1.06, 0.94);
-    headSphere.rotation.y = -Math.PI / 2; // Align center of face texture forward (+Z)
+    const headSphere = new THREE.Mesh(HUMAN_GEO.head, faceMat);
+    headSphere.scale.setScalar(1.04);
     headSphere.position.y = 0.24;
     headSphere.castShadow = true;
     this.headGroup.add(headSphere);
@@ -290,15 +215,16 @@ export class Player {
     sideburnR.position.x = 0.132;
     this.headGroup.add(hairCap, hairWave, hairBack, sideburnL, sideburnR);
 
-    // Smooth Two-Segment Capsule Arms + Rounded Hands
+    // Smooth Two-Segment Capsule Arms snugly seated into jacket shoulders + Rounded Hands
     this.leftArm = new THREE.Group();
-    this.leftArm.position.set(-0.31, 0.55, 0);
+    this.leftArm.position.set(-0.275, 0.55, 0);
     this.upperBody.add(this.leftArm);
 
-    const lUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 8, 12), leatherMat);
+    const lDeltoid = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), leatherMat);
+    const lUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.2, 8, 12), leatherMat);
     lUpper.position.y = -0.15;
     lUpper.castShadow = true;
-    this.leftArm.add(lUpper);
+    this.leftArm.add(lDeltoid, lUpper);
 
     this.leftForearm = new THREE.Group();
     this.leftForearm.position.y = -0.29;
@@ -317,13 +243,14 @@ export class Player {
     this.leftForearm.add(lElbow, lLower, lCuff, lWatch, lHand);
 
     this.rightArm = new THREE.Group();
-    this.rightArm.position.set(0.31, 0.55, 0);
+    this.rightArm.position.set(0.275, 0.55, 0);
     this.upperBody.add(this.rightArm);
 
-    const rUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 8, 12), leatherMat);
+    const rDeltoid = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 8), leatherMat);
+    const rUpper = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.2, 8, 12), leatherMat);
     rUpper.position.y = -0.15;
     rUpper.castShadow = true;
-    this.rightArm.add(rUpper);
+    this.rightArm.add(rDeltoid, rUpper);
 
     this.rightForearm = new THREE.Group();
     this.rightForearm.position.y = -0.29;
@@ -895,7 +822,7 @@ export class Player {
     if (this.hitVehicleCooldown > 0) this.hitVehicleCooldown = Math.max(0, this.hitVehicleCooldown - dt);
     if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 7.5);
     if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
-    if (this.landingSquash > 0) this.landingSquash = Math.max(0, this.landingSquash - dt * 5.2);
+    if (this.landingSquash > 0) this.landingSquash = Math.max(0, this.landingSquash - dt * 6.5);
 
     if (!this.alive) return;
 
@@ -999,8 +926,8 @@ export class Player {
       const targetVx = hasInput ? moveX * maxSpd : 0;
       const targetVz = hasInput ? moveZ * maxSpd : 0;
 
-      // Crisp ground response for agile GTA/TPS footwork
-      const accelRate = this.grounded ? (hasInput ? 54 : 38) : 15;
+      // Crisp ground footwork + true ballistic air momentum (never halts dead in mid-air!)
+      const accelRate = this.grounded ? (hasInput ? 54 : 38) : (hasInput ? 4.2 : 1.0);
       const step = Math.min(1, accelRate * dt);
       this.vx += (targetVx - this.vx) * step;
       this.vz += (targetVz - this.vz) * step;
@@ -1019,27 +946,34 @@ export class Player {
         let diff = targetYaw - this.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        this.yaw += diff * Math.min(1, dt * 16);
+        this.yaw += diff * Math.min(1, dt * (this.grounded ? 16 : 6));
       }
 
       if (this.grounded && input.wasPressed('Space')) {
         this.isCrouching = false;
-        this.vy = 8.2;
+        const runSpd = Math.hypot(this.vx, this.vz);
+        this.vy = runSpd > 3.0 ? 7.0 : 6.6;
         this.grounded = false;
+        this.landingSquash = 0;
+        this.jumpLeadSide = Math.sin(this.walkCycle) >= 0 ? 1 : -1;
+        if (runSpd > 1.8) {
+          this.vx += (this.vx / runSpd) * 0.9;
+          this.vz += (this.vz / runSpd) * 0.9;
+        }
       }
     }
 
-    // Integrate position + gravity
+    // Integrate position + crisp natural gravity (~0.52s jump arc, zero moon-float!)
     this.x += this.vx * dt;
     this.z += this.vz * dt;
-    this.vy -= 23.0 * dt;
+    this.vy -= 25.5 * dt;
     this.y += this.vy * dt;
 
     const floorY = 0.28;
     const wasAirborne = !this.grounded;
     if (this.y <= floorY) {
-      if (wasAirborne && this.vy < -3.5) {
-        this.landingSquash = 1.0; // Smooth knee shock-absorption landing!
+      if (wasAirborne && this.vy < -3.0) {
+        this.landingSquash = Math.min(1.0, Math.abs(this.vy) / 8.5);
       }
       this.y = floorY;
       this.vy = 0;
@@ -1154,8 +1088,9 @@ export class Player {
       this.bodyPivot.rotation.x *= Math.exp(-16 * dt);
       this.bodyPivot.rotation.z = this.turnBank;
 
-      const squashDip = this.landingSquash * 0.15;
-      const targetPivotY = (this.isCrouching ? -0.26 : 0) - squashDip;
+      // Exact trigonometric landing absorption dip so boots stay 100% planted ON the asphalt (zero sinking!)
+      const squashDip = this.landingSquash * 0.048;
+      const targetPivotY = (this.isCrouching ? -0.24 : 0) - squashDip;
       this.bodyPivot.position.y += (targetPivotY - this.bodyPivot.position.y) * lerpRate;
       const recoil = this.recoilKick * 0.34;
       const aimingNow = this.isAiming || this.aimTimer > 0;
@@ -1170,34 +1105,101 @@ export class Player {
       const applyReloadArms = () => {
         const phase = Math.sin(this.reloadAnimTimer * 5.2);
         this.rightArm.rotation.x += (-1.02 - this.rightArm.rotation.x) * lerpRate;
+        this.rightArm.rotation.z *= 0.82;
         this.rightForearm.rotation.x += (-0.42 - this.rightForearm.rotation.x) * lerpRate;
         this.leftArm.rotation.x += ((-0.85 + phase * 0.45) - this.leftArm.rotation.x) * lerpRate;
+        this.leftArm.rotation.z *= 0.82;
         this.leftForearm.rotation.x += ((-0.72 - phase * 0.35) - this.leftForearm.rotation.x) * lerpRate;
       };
 
       const applyAimArms = () => {
         // Arms & weapon truly elevate/depress with vertical mouse pitch!
         this.rightArm.rotation.x += (-1.48 + aimPitch - recoil - this.rightArm.rotation.x) * lerpRate;
+        this.rightArm.rotation.z *= 0.8;
         this.rightForearm.rotation.x += (-0.06 - this.rightForearm.rotation.x) * lerpRate;
         this.leftArm.rotation.x += (-1.14 + aimPitch * 0.85 - this.leftArm.rotation.x) * lerpRate;
+        this.leftArm.rotation.z *= 0.8;
         this.leftForearm.rotation.x += (-0.54 - this.leftForearm.rotation.x) * lerpRate;
       };
 
       if (!this.grounded) {
-        this.upperBody.rotation.y += (0 - this.upperBody.rotation.y) * lerpRate;
-        this.leftLeg.rotation.x += (-0.42 - this.leftLeg.rotation.x) * lerpRate;
-        this.rightLeg.rotation.x += (0.28 - this.rightLeg.rotation.x) * lerpRate;
-        this.leftKnee.rotation.x += (0.72 - this.leftKnee.rotation.x) * lerpRate;
-        this.rightKnee.rotation.x += (0.45 - this.rightKnee.rotation.x) * lerpRate;
-        this.leftArm.rotation.x += (-0.55 - this.leftArm.rotation.x) * lerpRate;
-        this.rightArm.rotation.x += ((aimingNow ? -1.42 + aimPitch : -0.55) - this.rightArm.rotation.x) * lerpRate;
+        // Genuine 3-Phase Human Jump Animation (Ascent Drive -> Apex Gather -> Descent Landing Prep!)
+        const airLerp = Math.min(1, dt * 13);
+        const isRunningLeap = speedMag >= 2.2;
+        const leadIsLeft = this.jumpLeadSide >= 0;
+
+        let leadHip, leadKnee, trailHip, trailKnee, torsoPitch, leadArmX, trailArmX, armSplay;
+        if (this.vy > 2.2) {
+          // Phase 1: Athletic Takeoff & Upward Knee Drive
+          if (isRunningLeap) {
+            leadHip = -0.78; leadKnee = 1.02;
+            trailHip = 0.36; trailKnee = 0.24;
+            torsoPitch = 0.14;
+            leadArmX = 0.44; trailArmX = -0.68;
+            armSplay = 0.14;
+          } else {
+            leadHip = -0.36; leadKnee = 0.64;
+            trailHip = -0.26; trailKnee = 0.54;
+            torsoPitch = 0.08;
+            leadArmX = -0.52; trailArmX = -0.46;
+            armSplay = 0.16;
+          }
+        } else if (this.vy >= -2.0) {
+          // Phase 2: Mid-Air Apex Gather & Balance
+          leadHip = isRunningLeap ? -0.48 : -0.42;
+          leadKnee = 0.78;
+          trailHip = isRunningLeap ? -0.12 : -0.3;
+          trailKnee = 0.58;
+          torsoPitch = 0.05;
+          leadArmX = isRunningLeap ? 0.18 : -0.32;
+          trailArmX = -0.34;
+          armSplay = 0.2;
+        } else {
+          // Phase 3: Descent — Legs Reach Smoothly Toward Asphalt to Catch Landing!
+          leadHip = -0.18; leadKnee = 0.3;
+          trailHip = 0.08; trailKnee = 0.22;
+          torsoPitch = 0.09;
+          leadArmX = -0.24; trailArmX = -0.28;
+          armSplay = 0.16;
+        }
+
+        const lHip = leadIsLeft ? leadHip : trailHip;
+        const rHip = leadIsLeft ? trailHip : leadHip;
+        const lKnee = leadIsLeft ? leadKnee : trailKnee;
+        const rKnee = leadIsLeft ? trailKnee : leadKnee;
+        const lArm = leadIsLeft ? leadArmX : trailArmX;
+        const rArm = leadIsLeft ? trailArmX : leadArmX;
+
+        this.upperBody.position.y += (0.94 - this.upperBody.position.y) * airLerp;
+        this.upperBody.rotation.x += (torsoPitch - this.upperBody.rotation.x) * airLerp;
+        this.upperBody.rotation.y += ((isRunningLeap ? (leadIsLeft ? -0.12 : 0.12) : 0) - this.upperBody.rotation.y) * airLerp;
+
+        this.leftLeg.rotation.x += (lHip - this.leftLeg.rotation.x) * airLerp;
+        this.rightLeg.rotation.x += (rHip - this.rightLeg.rotation.x) * airLerp;
+        this.leftLeg.rotation.z *= 0.85;
+        this.rightLeg.rotation.z *= 0.85;
+        this.leftKnee.rotation.x += (lKnee - this.leftKnee.rotation.x) * airLerp;
+        this.rightKnee.rotation.x += (rKnee - this.rightKnee.rotation.x) * airLerp;
+
+        if (this.reloadAnimTimer > 0) {
+          applyReloadArms();
+        } else if (aimingNow) {
+          applyAimArms();
+        } else {
+          this.leftArm.rotation.x += (lArm - this.leftArm.rotation.x) * airLerp;
+          this.rightArm.rotation.x += (rArm - this.rightArm.rotation.x) * airLerp;
+          this.leftArm.rotation.z += (-armSplay - this.leftArm.rotation.z) * airLerp;
+          this.rightArm.rotation.z += (armSplay - this.rightArm.rotation.z) * airLerp;
+          this.leftForearm.rotation.x += (-0.42 - this.leftForearm.rotation.x) * airLerp;
+          this.rightForearm.rotation.x += (-0.42 - this.rightForearm.rotation.x) * airLerp;
+        }
       } else if (this.isMoving) {
         const strideFreq = 7.2 + speedMag * 0.62;
         this.walkCycle += dt * strideFreq;
         const s = Math.sin(this.walkCycle);
         const c = Math.cos(this.walkCycle);
         const amp = Math.min(0.82, 0.26 + speedMag * 0.048);
-        const crouchBend = (this.isCrouching ? 0.45 : 0) + this.landingSquash * 0.35;
+        const crouchBend = (this.isCrouching ? 0.45 : 0) + this.landingSquash * 0.28;
 
         // Lateral strafe leg splay when walking sideways in ADS!
         const strafeDot = this.isAiming ? (this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw)) / Math.max(1, speedMag) : 0;
@@ -1205,8 +1207,8 @@ export class Player {
         this.leftLeg.rotation.z += (strafeRoll - this.leftLeg.rotation.z) * lerpRate;
         this.rightLeg.rotation.z += (-strafeRoll - this.rightLeg.rotation.z) * lerpRate;
 
-        this.leftLeg.rotation.x = s * amp - crouchBend * 0.6;
-        this.rightLeg.rotation.x = -s * amp - crouchBend * 0.6;
+        this.leftLeg.rotation.x = s * amp - crouchBend * 0.55;
+        this.rightLeg.rotation.x = -s * amp - crouchBend * 0.55;
         this.leftKnee.rotation.x = Math.max(crouchBend, (-s * amp + Math.max(0, c) * 0.28) * 1.12 + crouchBend);
         this.rightKnee.rotation.x = Math.max(crouchBend, (s * amp + Math.max(0, -c) * 0.28) * 1.12 + crouchBend);
 
@@ -1215,7 +1217,7 @@ export class Player {
         this.upperBody.rotation.y += (targetTwist - this.upperBody.rotation.y) * lerpRate;
         const targetLean = this.isCrouching ? 0.24 : this.isSprinting ? 0.2 : 0.07;
         this.upperBody.rotation.x += (targetLean - this.upperBody.rotation.x) * lerpRate;
-        this.upperBody.position.y = 0.94 + Math.abs(c) * (this.isSprinting ? 0.06 : 0.028);
+        this.upperBody.position.y = 0.94 + Math.abs(c) * (this.isSprinting ? 0.055 : 0.026);
 
         if (this.reloadAnimTimer > 0) {
           applyReloadArms();
@@ -1224,6 +1226,8 @@ export class Player {
         } else {
           this.leftArm.rotation.x = -s * amp * 0.88;
           this.rightArm.rotation.x = s * amp * 0.88;
+          this.leftArm.rotation.z *= 0.82;
+          this.rightArm.rotation.z *= 0.82;
           this.leftForearm.rotation.x = -0.26 - Math.max(0, s * 0.52);
           this.rightForearm.rotation.x = -0.26 - Math.max(0, -s * 0.52);
         }
@@ -1231,11 +1235,11 @@ export class Player {
         const breath = Math.sin(this.idleTime * 2.2) * 0.016;
         const weightSway = Math.sin(this.idleTime * 1.1) * 0.024;
         this.upperBody.position.y = 0.94 + breath;
-        this.upperBody.rotation.x += ((this.isCrouching ? 0.22 : 0.02) - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.rotation.x += ((this.isCrouching ? 0.22 : 0.02 + this.landingSquash * 0.14) - this.upperBody.rotation.x) * lerpRate;
         this.upperBody.rotation.y += ((aimingNow ? 0.18 : weightSway * 2.2) - this.upperBody.rotation.y) * lerpRate;
 
-        const targetHip = (this.isCrouching ? -0.45 : 0) - this.landingSquash * 0.32;
-        const targetKnee = (this.isCrouching ? 0.92 : 0.05) + this.landingSquash * 0.65;
+        const targetHip = (this.isCrouching ? -0.45 : 0) - this.landingSquash * 0.3;
+        const targetKnee = (this.isCrouching ? 0.92 : 0.05) + this.landingSquash * 0.62;
         this.leftLeg.rotation.x += (targetHip - this.leftLeg.rotation.x) * lerpRate;
         this.rightLeg.rotation.x += (targetHip - this.rightLeg.rotation.x) * lerpRate;
         this.leftLeg.rotation.z *= 0.85;
@@ -1250,6 +1254,8 @@ export class Player {
         } else {
           this.leftArm.rotation.x += ((0.04 + breath * 1.4) - this.leftArm.rotation.x) * lerpRate;
           this.rightArm.rotation.x += ((0.04 - breath * 1.4) - this.rightArm.rotation.x) * lerpRate;
+          this.leftArm.rotation.z *= 0.82;
+          this.rightArm.rotation.z *= 0.82;
           this.leftForearm.rotation.x += (-0.18 - this.leftForearm.rotation.x) * lerpRate;
           this.rightForearm.rotation.x += (-0.18 - this.rightForearm.rotation.x) * lerpRate;
         }

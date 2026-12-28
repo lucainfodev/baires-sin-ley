@@ -2,15 +2,11 @@ import * as THREE from 'three';
 import { Vehicle } from './Vehicle.js';
 import { ROAD_X, ROAD_Z, WORLD_MIN, WORLD_MAX } from '../world/CityBuilder.js';
 import { computeStreetWaypoint, computeSmartDriveControls } from './RoadNavigator.js';
+import { HUMAN_GEO, HUMAN_FACES } from './CharacterMeshLib.js';
 
-// Shared geometries & materials for Paramedics (SAME 107), Firefighters (Bomberos) & Water Spray FX
-const RESPONDER_TORSO_GEO = new THREE.CylinderGeometry(0.2, 0.18, 0.62, 10);
-RESPONDER_TORSO_GEO.scale(1.12, 1, 0.7);
-const RESPONDER_HEAD_GEO = new THREE.SphereGeometry(0.14, 12, 10);
-const RESPONDER_ARM_GEO = new THREE.CapsuleGeometry(0.06, 0.4, 5, 8);
-const RESPONDER_LEG_GEO = new THREE.CapsuleGeometry(0.075, 0.54, 5, 8);
-const HELMET_GEO = new THREE.SphereGeometry(0.165, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
-const MEDKIT_GEO = new THREE.BoxGeometry(0.28, 0.22, 0.1);
+// Shared accessories for Paramedics (SAME 107), Firefighters (Bomberos) & Water Spray FX
+const HELMET_GEO = new THREE.SphereGeometry(0.16, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
+const MEDKIT_GEO = new THREE.BoxGeometry(0.26, 0.2, 0.09);
 const WATER_DROP_GEO = new THREE.SphereGeometry(0.14, 6, 6);
 const STEAM_GEO = new THREE.DodecahedronGeometry(0.38, 0);
 
@@ -18,7 +14,8 @@ const SAME_WHITE_MAT = new THREE.MeshStandardMaterial({ color: 0xeaf0f5, roughne
 const SAME_GREEN_MAT = new THREE.MeshStandardMaterial({ color: 0x158f50, roughness: 0.55 });
 const FIRE_SUIT_MAT = new THREE.MeshStandardMaterial({ color: 0x1a1e26, roughness: 0.72 });
 const FIRE_HELMET_MAT = new THREE.MeshStandardMaterial({ color: 0xf4c41c, roughness: 0.35, metalness: 0.2 });
-const SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.74 });
+const SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xd5a682, roughness: 0.7 });
+const BOOT_MAT = new THREE.MeshStandardMaterial({ color: 0x13151a, roughness: 0.78 });
 const RED_KIT_MAT = new THREE.MeshStandardMaterial({ color: 0xcc2228, roughness: 0.45 });
 const WATER_MAT = new THREE.MeshBasicMaterial({
   color: new THREE.Color(0.55, 0.88, 1.0),
@@ -50,40 +47,60 @@ class EmergencyResponder {
     const coatMat = isMed ? SAME_WHITE_MAT : FIRE_SUIT_MAT;
     const pantsMat = isMed ? SAME_GREEN_MAT : FIRE_SUIT_MAT;
 
-    const torso = new THREE.Mesh(RESPONDER_TORSO_GEO, coatMat);
-    torso.position.y = 1.18;
+    this.upperBody = new THREE.Group();
+    this.upperBody.position.y = 0.84;
+    this.bodyPivot.add(this.upperBody);
+
+    const torso = new THREE.Mesh(HUMAN_GEO.maleTorso, coatMat);
     torso.castShadow = true;
-    const vest = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.38, 0.28),
-      isMed ? SAME_GREEN_MAT : FIRE_HELMET_MAT
-    );
-    vest.position.set(0, 1.22, 0);
-    const head = new THREE.Mesh(RESPONDER_HEAD_GEO, SKIN_MAT);
-    head.position.y = 1.66;
-    this.bodyPivot.add(torso, vest, head);
+    const vest = new THREE.Mesh(HUMAN_GEO.tacticalVest, isMed ? SAME_GREEN_MAT : FIRE_HELMET_MAT);
+    const belt = new THREE.Mesh(HUMAN_GEO.belt, FIRE_SUIT_MAT);
+    belt.position.y = 0.14;
+    this.upperBody.add(torso, vest, belt);
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.67, 0);
+    this.upperBody.add(headGroup);
+
+    const neck = new THREE.Mesh(HUMAN_GEO.neck, SKIN_MAT);
+    neck.position.y = 0.05;
+    const head = new THREE.Mesh(HUMAN_GEO.head, isMed ? HUMAN_FACES.maleYoung[0] : HUMAN_FACES.maleStubble[0]);
+    head.position.y = 0.21;
+    head.castShadow = true;
+    const nose = new THREE.Mesh(HUMAN_GEO.nose, SKIN_MAT);
+    nose.position.set(0, 0.2, 0.135);
+    const earL = new THREE.Mesh(HUMAN_GEO.ear, SKIN_MAT);
+    earL.position.set(-0.12, 0.21, -0.01);
+    const earR = new THREE.Mesh(HUMAN_GEO.ear, SKIN_MAT);
+    earR.position.set(0.12, 0.21, -0.01);
+    headGroup.add(neck, head, nose, earL, earR);
 
     if (!isMed) {
       const helmet = new THREE.Mesh(HELMET_GEO, FIRE_HELMET_MAT);
-      helmet.position.y = 1.72;
-      this.bodyPivot.add(helmet);
+      helmet.position.y = 0.24;
+      headGroup.add(helmet);
+    } else {
+      const hair = new THREE.Mesh(HUMAN_GEO.hairShort, FIRE_SUIT_MAT);
+      hair.position.set(0, 0.225, -0.01);
+      headGroup.add(hair);
     }
 
     const makeLeg = (ox) => {
       const p = new THREE.Group();
       p.position.set(ox, 0.86, 0);
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.076, 0.22, 5, 8), pantsMat);
-      upper.position.y = -0.19;
+      const thigh = new THREE.Mesh(HUMAN_GEO.thigh, pantsMat);
       const knee = new THREE.Group();
-      knee.position.y = -0.4;
-      const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.22, 5, 8), pantsMat);
-      lower.position.y = -0.2;
-      knee.add(lower);
-      p.add(upper, knee);
+      knee.position.y = -0.41;
+      const calf = new THREE.Mesh(HUMAN_GEO.calf, pantsMat);
+      const shoe = new THREE.Mesh(HUMAN_GEO.shoe, BOOT_MAT);
+      shoe.position.set(0, -0.405, 0.055);
+      knee.add(calf, shoe);
+      p.add(thigh, knee);
       this.bodyPivot.add(p);
       return { hip: p, knee };
     };
-    const lLeg = makeLeg(-0.12);
-    const rLeg = makeLeg(0.12);
+    const lLeg = makeLeg(-0.105);
+    const rLeg = makeLeg(0.105);
     this.leftLeg = lLeg.hip;
     this.leftKnee = lLeg.knee;
     this.rightLeg = rLeg.hip;
@@ -91,20 +108,29 @@ class EmergencyResponder {
 
     const makeArm = (ox) => {
       const p = new THREE.Group();
-      p.position.set(ox, 1.42, 0);
-      const a = new THREE.Mesh(RESPONDER_ARM_GEO, coatMat);
-      a.position.y = -0.25;
-      p.add(a);
-      this.bodyPivot.add(p);
-      return p;
+      p.position.set(ox, 0.55, 0);
+      const upper = new THREE.Mesh(HUMAN_GEO.upperArm, coatMat);
+      const elbow = new THREE.Group();
+      elbow.position.y = -0.27;
+      const lower = new THREE.Mesh(HUMAN_GEO.forearm, coatMat);
+      const hand = new THREE.Mesh(HUMAN_GEO.hand, SKIN_MAT);
+      hand.position.y = -0.27;
+      elbow.add(lower, hand);
+      p.add(upper, elbow);
+      this.upperBody.add(p);
+      return { sh: p, elbow };
     };
-    this.leftArm = makeArm(-0.28);
-    this.rightArm = makeArm(0.28);
+    const lArm = makeArm(-0.218);
+    const rArm = makeArm(0.218);
+    this.leftArm = lArm.sh;
+    this.leftForearm = lArm.elbow;
+    this.rightArm = rArm.sh;
+    this.rightForearm = rArm.elbow;
 
     if (isMed) {
       const kit = new THREE.Mesh(MEDKIT_GEO, RED_KIT_MAT);
-      kit.position.set(0, -0.52, 0.05);
-      this.rightArm.add(kit);
+      kit.position.set(0, -0.34, 0.05);
+      this.rightForearm.add(kit);
     }
 
     return g;

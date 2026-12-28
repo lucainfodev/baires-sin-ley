@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Vehicle } from './Vehicle.js';
 import { ROAD_X, ROAD_Z, WORLD_MIN, WORLD_MAX } from '../world/CityBuilder.js';
 import { computeStreetWaypoint, computeSmartDriveControls } from './RoadNavigator.js';
+import { HUMAN_GEO, HUMAN_FACES } from './CharacterMeshLib.js';
 
 /**
  * Distinct pursuit roles with erratic human-like driving & real escape counterplay!
@@ -13,31 +14,16 @@ const POLICE_ROLES = [
   { name: 'blocker', speedMult: 0.84, accelMult: 0.82, leadTime: 1.55, latOffset: 3.5, standOff: 18.0, wobbleAmp: 0.2 }
 ];
 
-// Shared Officer Geometries & Materials (Zero per-officer geometry allocation!)
-const COP_TORSO_GEO = new THREE.CylinderGeometry(0.21, 0.18, 0.62, 12);
-COP_TORSO_GEO.scale(1.12, 1, 0.7);
-const COP_VEST_GEO = new THREE.BoxGeometry(0.42, 0.42, 0.3);
-const COP_SHOULDER_GEO = new THREE.CapsuleGeometry(0.095, 0.38, 6, 10);
-COP_SHOULDER_GEO.rotateZ(Math.PI / 2);
-const COP_HEAD_GEO = new THREE.SphereGeometry(0.145, 14, 12);
-COP_HEAD_GEO.scale(0.88, 1.05, 0.94);
-const COP_CAP_TOP_GEO = new THREE.CylinderGeometry(0.165, 0.14, 0.09, 12);
-const COP_CAP_BRIM_GEO = new THREE.BoxGeometry(0.22, 0.025, 0.15);
-const COP_ARM_GEO = new THREE.CapsuleGeometry(0.06, 0.2, 5, 8);
-const COP_FOREARM_GEO = new THREE.CapsuleGeometry(0.052, 0.19, 5, 8);
-const COP_THIGH_GEO = new THREE.CapsuleGeometry(0.078, 0.23, 5, 8);
-const COP_CALF_GEO = new THREE.CapsuleGeometry(0.064, 0.24, 5, 8);
-const COP_SHOE_GEO = new THREE.CapsuleGeometry(0.056, 0.12, 5, 8);
-COP_SHOE_GEO.rotateX(Math.PI / 2);
-const COP_GUN_GEO = new THREE.BoxGeometry(0.055, 0.085, 0.3);
-const COP_BADGE_GEO = new THREE.BoxGeometry(0.07, 0.07, 0.03);
+// Shared PFA Officer Accessories (sculpted human anatomy comes from HUMAN_GEO!)
+const COP_CAP_TOP_GEO = new THREE.CylinderGeometry(0.155, 0.132, 0.085, 14);
+const COP_CAP_BRIM_GEO = new THREE.BoxGeometry(0.2, 0.022, 0.14);
+const COP_GUN_GEO = new THREE.BoxGeometry(0.052, 0.082, 0.29);
+const COP_BADGE_GEO = new THREE.BoxGeometry(0.065, 0.065, 0.025);
 const COP_MARKER_GEO = new THREE.OctahedronGeometry(0.22, 0);
-const COP_SHADOW_GEO = new THREE.CircleGeometry(0.48, 12);
-COP_SHADOW_GEO.rotateX(-Math.PI / 2);
 
-const COP_NAVY_MAT = new THREE.MeshStandardMaterial({ color: 0x16294a, roughness: 0.58, metalness: 0.15 });
-const COP_VEST_MAT = new THREE.MeshStandardMaterial({ color: 0x111824, roughness: 0.75 });
-const COP_SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.74 });
+const COP_NAVY_MAT = new THREE.MeshStandardMaterial({ color: 0x16294a, roughness: 0.58, metalness: 0.14 });
+const COP_VEST_MAT = new THREE.MeshStandardMaterial({ color: 0x111824, roughness: 0.74 });
+const COP_SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xd5a682, roughness: 0.7 });
 const COP_GOLD_MAT = new THREE.MeshStandardMaterial({ color: 0xf0c248, metalness: 0.85, roughness: 0.25 });
 const COP_GUN_MAT = new THREE.MeshStandardMaterial({ color: 0x1d2128, metalness: 0.8, roughness: 0.3 });
 const COP_BOOT_MAT = new THREE.MeshStandardMaterial({ color: 0x121418, roughness: 0.75 });
@@ -74,54 +60,70 @@ export class PoliceOfficer {
 
   _buildMesh() {
     const g = new THREE.Group();
-    const shadow = new THREE.Mesh(COP_SHADOW_GEO, COP_SHADOW_MAT);
+    const shadow = new THREE.Mesh(HUMAN_GEO.shadow, COP_SHADOW_MAT);
     shadow.position.y = 0.03;
     g.add(shadow);
 
     this.bodyPivot = new THREE.Group();
     g.add(this.bodyPivot);
 
-    const torso = new THREE.Mesh(COP_TORSO_GEO, COP_NAVY_MAT);
-    torso.position.y = 1.18;
-    torso.castShadow = true;
-    const vest = new THREE.Mesh(COP_VEST_GEO, COP_VEST_MAT);
-    vest.position.set(0, 1.22, 0.01);
-    const badge = new THREE.Mesh(COP_BADGE_GEO, COP_GOLD_MAT);
-    badge.position.set(0.11, 1.32, 0.16);
-    const shoulders = new THREE.Mesh(COP_SHOULDER_GEO, COP_NAVY_MAT);
-    shoulders.position.y = 1.44;
-    this.bodyPivot.add(torso, vest, badge, shoulders);
+    this.upperBody = new THREE.Group();
+    this.upperBody.position.y = 0.84;
+    this.bodyPivot.add(this.upperBody);
 
-    const head = new THREE.Mesh(COP_HEAD_GEO, COP_SKIN_MAT);
-    head.position.y = 1.68;
+    const torso = new THREE.Mesh(HUMAN_GEO.maleTorso, COP_NAVY_MAT);
+    torso.castShadow = true;
+    const vest = new THREE.Mesh(HUMAN_GEO.tacticalVest, COP_VEST_MAT);
+    const belt = new THREE.Mesh(HUMAN_GEO.belt, COP_VEST_MAT);
+    belt.position.y = 0.14;
+    const badge = new THREE.Mesh(COP_BADGE_GEO, COP_GOLD_MAT);
+    badge.position.set(0.11, 0.46, 0.16);
+    this.upperBody.add(torso, vest, belt, badge);
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.67, 0);
+    this.upperBody.add(headGroup);
+
+    const neck = new THREE.Mesh(HUMAN_GEO.neck, COP_SKIN_MAT);
+    neck.position.y = 0.05;
+    const faceMat = Math.random() > 0.5 ? HUMAN_FACES.maleMustache[0] : HUMAN_FACES.maleStubble[0];
+    const head = new THREE.Mesh(HUMAN_GEO.head, faceMat);
+    head.position.y = 0.21;
     head.castShadow = true;
+    const nose = new THREE.Mesh(HUMAN_GEO.nose, COP_SKIN_MAT);
+    nose.position.set(0, 0.2, 0.135);
+    const earL = new THREE.Mesh(HUMAN_GEO.ear, COP_SKIN_MAT);
+    earL.position.set(-0.12, 0.21, -0.01);
+    const earR = new THREE.Mesh(HUMAN_GEO.ear, COP_SKIN_MAT);
+    earR.position.set(0.12, 0.21, -0.01);
     const capTop = new THREE.Mesh(COP_CAP_TOP_GEO, COP_NAVY_MAT);
-    capTop.position.set(0, 1.82, 0);
+    capTop.position.set(0, 0.34, 0);
     const capBrim = new THREE.Mesh(COP_CAP_BRIM_GEO, COP_VEST_MAT);
-    capBrim.position.set(0, 1.78, 0.13);
+    capBrim.position.set(0, 0.3, 0.125);
     const capBadge = new THREE.Mesh(COP_BADGE_GEO, COP_GOLD_MAT);
-    capBadge.scale.setScalar(0.65);
-    capBadge.position.set(0, 1.83, 0.14);
-    this.bodyPivot.add(head, capTop, capBrim, capBadge);
+    capBadge.scale.setScalar(0.62);
+    capBadge.position.set(0, 0.35, 0.135);
+    headGroup.add(neck, head, nose, earL, earR, capTop, capBrim, capBadge);
 
     const makeLeg = (ox) => {
       const p = new THREE.Group();
-      p.position.set(ox, 0.88, 0);
-      const thigh = new THREE.Mesh(COP_THIGH_GEO, COP_NAVY_MAT);
-      thigh.position.y = -0.2;
+      p.position.set(ox, 0.86, 0);
+      const thigh = new THREE.Mesh(HUMAN_GEO.thigh, COP_NAVY_MAT);
+      thigh.castShadow = true;
       const knee = new THREE.Group();
-      knee.position.y = -0.42;
-      const calf = new THREE.Mesh(COP_CALF_GEO, COP_NAVY_MAT);
-      calf.position.y = -0.2;
-      const shoe = new THREE.Mesh(COP_SHOE_GEO, COP_BOOT_MAT);
-      shoe.position.set(0, -0.42, 0.05);
-      knee.add(calf, shoe);
+      knee.position.y = -0.41;
+      const calf = new THREE.Mesh(HUMAN_GEO.calf, COP_NAVY_MAT);
+      const shoe = new THREE.Mesh(HUMAN_GEO.shoe, COP_BOOT_MAT);
+      shoe.position.set(0, -0.405, 0.055);
+      const sole = new THREE.Mesh(HUMAN_GEO.sole, COP_VEST_MAT);
+      sole.position.set(0, -0.432, 0.055);
+      knee.add(calf, shoe, sole);
       p.add(thigh, knee);
       this.bodyPivot.add(p);
       return { hip: p, knee };
     };
-    const lLeg = makeLeg(-0.12);
-    const rLeg = makeLeg(0.12);
+    const lLeg = makeLeg(-0.105);
+    const rLeg = makeLeg(0.105);
     this.leftLeg = lLeg.hip;
     this.leftKnee = lLeg.knee;
     this.rightLeg = rLeg.hip;
@@ -129,31 +131,31 @@ export class PoliceOfficer {
 
     const makeArm = (ox) => {
       const p = new THREE.Group();
-      p.position.set(ox, 1.42, 0);
-      const upper = new THREE.Mesh(COP_ARM_GEO, COP_NAVY_MAT);
-      upper.position.y = -0.14;
+      p.position.set(ox, 0.55, 0);
+      const upper = new THREE.Mesh(HUMAN_GEO.upperArm, COP_NAVY_MAT);
       const elbow = new THREE.Group();
-      elbow.position.y = -0.28;
-      const lower = new THREE.Mesh(COP_FOREARM_GEO, COP_NAVY_MAT);
-      lower.position.y = -0.13;
-      elbow.add(lower);
+      elbow.position.y = -0.27;
+      const lower = new THREE.Mesh(HUMAN_GEO.forearm, COP_NAVY_MAT);
+      const hand = new THREE.Mesh(HUMAN_GEO.hand, COP_SKIN_MAT);
+      hand.position.y = -0.27;
+      elbow.add(lower, hand);
       p.add(upper, elbow);
-      this.bodyPivot.add(p);
+      this.upperBody.add(p);
       return { sh: p, elbow };
     };
-    const lArm = makeArm(-0.29);
-    const rArm = makeArm(0.29);
+    const lArm = makeArm(-0.218);
+    const rArm = makeArm(0.218);
     this.leftArm = lArm.sh;
     this.leftForearm = lArm.elbow;
     this.rightArm = rArm.sh;
     this.rightForearm = rArm.elbow;
 
     this.gun = new THREE.Mesh(COP_GUN_GEO, COP_GUN_MAT);
-    this.gun.position.set(0, -0.28, 0.14);
+    this.gun.position.set(0, -0.27, 0.13);
     this.rightForearm.add(this.gun);
 
     this.marker = new THREE.Mesh(COP_MARKER_GEO, COP_MARKER_MAT);
-    this.marker.position.y = 2.38;
+    this.marker.position.y = 2.36;
     g.add(this.marker);
 
     return g;
