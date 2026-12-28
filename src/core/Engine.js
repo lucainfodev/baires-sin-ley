@@ -147,10 +147,13 @@ export class Engine {
     this.cityFill.position.set(100, 55, 120);
     this.scene.add(this.cityFill);
 
-    this.headlightSpot = new THREE.SpotLight(0xfff0cc, 0, 54, Math.PI * 0.25, 0.55, 1.35);
+    this.headlightSpot = new THREE.SpotLight(0xfff0cc, 0, 74, Math.PI * 0.28, 0.52, 1.2);
     this.headlightSpot.position.set(0, 1.2, 0);
     this.scene.add(this.headlightSpot);
     this.scene.add(this.headlightSpot.target);
+
+    this.taillightPoint = new THREE.PointLight(0xff2218, 0, 14, 1.75);
+    this.scene.add(this.taillightPoint);
 
     this.flashLight = new THREE.PointLight(0xffb84d, 0, 22, 1.8);
     this.scene.add(this.flashLight);
@@ -349,11 +352,26 @@ export class Engine {
     if (v && !v.exploded) {
       const fwdX = Math.sin(v.yaw);
       const fwdZ = Math.cos(v.yaw);
-      this.headlightSpot.intensity = 5.4;
-      this.headlightSpot.position.set(v.x + fwdX * (v.halfL + 0.2), 1.05, v.z + fwdZ * (v.halfL + 0.2));
-      this.headlightSpot.target.position.set(v.x + fwdX * 26, 0.1, v.z + fwdZ * 26);
+      const brokenFactor = v.frontDamage > 0.62 ? 0.62 : 1.0;
+      this.headlightSpot.intensity = (v.isMoto ? 6.5 : 8.8) * brokenFactor;
+      this.headlightSpot.position.set(v.x + fwdX * (v.halfL + 0.18), 1.02, v.z + fwdZ * (v.halfL + 0.18));
+      this.headlightSpot.target.position.set(v.x + fwdX * 30, 0.05, v.z + fwdZ * 30);
+
+      // Real emitted rear brake/taillight & reverse light glow illuminating asphalt & cars behind!
+      this.taillightPoint.position.set(v.x - fwdX * (v.halfL + 0.38), 0.78, v.z - fwdZ * (v.halfL + 0.38));
+      if (v.isReversing) {
+        this.taillightPoint.color.setHex(0xe8f0ff);
+        this.taillightPoint.intensity = 4.2;
+      } else if (v.isBraking) {
+        this.taillightPoint.color.setHex(0xff2018);
+        this.taillightPoint.intensity = 5.6;
+      } else {
+        this.taillightPoint.color.setHex(0xd91c14);
+        this.taillightPoint.intensity = 1.65;
+      }
     } else {
       this.headlightSpot.intensity = 0;
+      this.taillightPoint.intensity = 0;
     }
 
     if (this.flashTimer > 0) {
@@ -406,10 +424,11 @@ export class Engine {
     }
 
     const isBus = isDriving && target.type === 'colectivo';
+    const isMoto = isDriving && !!target.isMoto;
     const isAds = !isDriving && !isIndoors && !!target.isAiming;
-    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isDriving ? 10.2 : isAds ? 3.5 : 5.4;
-    const height = isIndoors ? 1.05 : isBus ? 5.2 : isDriving ? 3.8 : isAds ? 1.15 : 2.25;
-    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isDriving ? 1.5 : target.isCrouching ? 1.25 : 1.65;
+    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isMoto ? 6.6 : isDriving ? 10.0 : isAds ? 3.5 : 5.4;
+    const height = isIndoors ? 1.05 : isBus ? 5.2 : isMoto ? 2.55 : isDriving ? 3.8 : isAds ? 1.15 : 2.25;
+    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isMoto ? 1.35 : isDriving ? 1.5 : target.isCrouching ? 1.25 : 1.65;
 
     // Over-the-right-shoulder lateral offset during ADS aiming!
     const shoulderOffset = isAds ? 0.68 : 0;
@@ -484,6 +503,21 @@ export class Engine {
     if (this.skyGroup) {
       this.skyGroup.position.set(pivotX, 0, pivotZ);
     }
+  }
+
+  updateArrestCamera(dt, player) {
+    this.camYaw += dt * 0.55;
+    const dist = 4.2;
+    const tx = player.x + Math.sin(this.camYaw) * dist;
+    const ty = player.y + 1.85;
+    const tz = player.z + Math.cos(this.camYaw) * dist;
+    this._desiredPos.set(tx, ty, tz);
+    this.camPos.lerp(this._desiredPos, Math.min(1, dt * 4.5));
+    this.camera.position.copy(this.camPos);
+    this._desiredLook.set(player.x, player.y + 0.55, player.z);
+    this.camLookAt.lerp(this._desiredLook, Math.min(1, dt * 6.0));
+    this.camera.lookAt(this.camLookAt);
+    if (this.skyGroup) this.skyGroup.position.set(player.x, 0, player.z);
   }
 
   updateMenuCamera(time) {

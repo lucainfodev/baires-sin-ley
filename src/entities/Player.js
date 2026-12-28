@@ -45,6 +45,7 @@ export class Player {
     this.hitVehicleCooldown = 0;
     this.isAiming = false;
     this.isCrouching = false;
+    this.isArrestedDown = false;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
 
@@ -319,6 +320,49 @@ export class Player {
     this.shotgunMesh.visible = false;
     this.rightForearm.add(this.shotgunMesh);
 
+    // Argentine Fusil FAL 7.62mm (long barrel, flash hider, handguard, 20-rd mag & buttstock)
+    this.falMesh = new THREE.Group();
+    this.falMesh.position.set(0, -0.29, 0.14);
+    const falRecv = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.088, 0.44), gunBodyMat);
+    falRecv.position.set(0, 0.02, 0.12);
+    const falHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.072, 0.28), gunGripMat);
+    falHandguard.position.set(0, 0.018, 0.42);
+    const falBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.42, 8), metalMat);
+    falBarrel.rotation.x = Math.PI / 2;
+    falBarrel.position.set(0, 0.024, 0.66);
+    const falMag = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.18, 0.082), gunBodyMat);
+    falMag.position.set(0, -0.09, 0.22);
+    falMag.rotation.x = 0.08;
+    const falStock = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.1, 0.26), gunGripMat);
+    falStock.position.set(0, -0.015, -0.18);
+    const falSight = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.055, 0.04), metalMat);
+    falSight.position.set(0, 0.08, 0.56);
+    this.falMesh.add(falRecv, falHandguard, falBarrel, falMag, falStock, falSight);
+    this.falMesh.visible = false;
+    this.rightForearm.add(this.falMesh);
+
+    // Cóctel Molotov (amber glass bottle + lit glowing rag flame)
+    this.molotovMesh = new THREE.Group();
+    this.molotovMesh.position.set(0, -0.29, 0.08);
+    const molBottle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.042, 0.048, 0.22, 10),
+      new THREE.MeshStandardMaterial({ color: 0x8f4c14, roughness: 0.2, transparent: true, opacity: 0.85 })
+    );
+    molBottle.position.set(0, 0.02, 0.04);
+    const molNeck = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.036, 0.09, 8),
+      new THREE.MeshStandardMaterial({ color: 0x8f4c14, roughness: 0.2 })
+    );
+    molNeck.position.set(0, 0.16, 0.04);
+    const molFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.042, 0.12, 8),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 1.8, 0.35) })
+    );
+    molFlame.position.set(0, 0.25, 0.04);
+    this.molotovMesh.add(molBottle, molNeck, molFlame);
+    this.molotovMesh.visible = false;
+    this.rightForearm.add(this.molotovMesh);
+
     // Smooth Two-Segment Capsule Legs + Sculpted Boots with rounded toe-cap
     const makeLeg = (offsetX) => {
       const hip = new THREE.Group();
@@ -366,6 +410,8 @@ export class Player {
     this.pistolMesh.visible = weaponId === 'pistol';
     this.smgMesh.visible = weaponId === 'smg';
     if (this.shotgunMesh) this.shotgunMesh.visible = weaponId === 'shotgun';
+    if (this.falMesh) this.falMesh.visible = weaponId === 'fal';
+    if (this.molotovMesh) this.molotovMesh.visible = weaponId === 'molotov';
   }
 
   cycleOutfit() {
@@ -472,8 +518,10 @@ export class Player {
     this.hitVehicleCooldown = 0;
     this.isAiming = false;
     this.isCrouching = false;
+    this.isArrestedDown = false;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
+    this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
     this.mesh.visible = true;
     this.mesh.position.set(this.x, this.y, this.z);
@@ -832,6 +880,23 @@ export class Player {
       }
     }
 
+    this.mesh.position.set(this.x, this.y, this.z);
+    this.mesh.rotation.y = this.yaw;
+  }
+
+  updateArrestedAnimation(dt) {
+    this.isArrestedDown = true;
+    const rate = Math.min(1, dt * 8);
+    this.bodyPivot.rotation.x += (Math.PI * 0.48 - this.bodyPivot.rotation.x) * rate;
+    this.bodyPivot.position.y += (0.14 - this.bodyPivot.position.y) * rate;
+    this.leftArm.rotation.x += (0.85 - this.leftArm.rotation.x) * rate;
+    this.rightArm.rotation.x += (0.85 - this.rightArm.rotation.x) * rate;
+    this.leftForearm.rotation.x += (-0.7 - this.leftForearm.rotation.x) * rate;
+    this.rightForearm.rotation.x += (-0.7 - this.rightForearm.rotation.x) * rate;
+    this.leftLeg.rotation.x *= 0.85;
+    this.rightLeg.rotation.x *= 0.85;
+    this.leftKnee.rotation.x += (0.25 - this.leftKnee.rotation.x) * rate;
+    this.rightKnee.rotation.x += (0.25 - this.rightKnee.rotation.x) * rate;
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
   }

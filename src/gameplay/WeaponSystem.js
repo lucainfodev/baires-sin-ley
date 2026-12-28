@@ -3,42 +3,69 @@ import * as THREE from 'three';
 export const WEAPONS = {
   pistol: {
     id: 'pistol',
-    name: 'PISTOLA 9MM',
+    name: 'BERSA 9MM',
     damage: 38,
-    cooldown: 0.24,
-    range: 80,
-    spread: 0.016,
-    adsSpread: 0.005,
+    cooldown: 0.22,
+    range: 82,
+    spread: 0.015,
+    adsSpread: 0.004,
     pellets: 1,
     magSize: 15,
-    reloadTime: 1.05,
+    reloadTime: 1.0,
     auto: false
   },
   smg: {
     id: 'smg',
     name: 'SUBFUSIL FMK-3',
     damage: 22,
-    cooldown: 0.095,
-    range: 70,
-    spread: 0.04,
-    adsSpread: 0.016,
+    cooldown: 0.09,
+    range: 72,
+    spread: 0.038,
+    adsSpread: 0.014,
     pellets: 1,
     magSize: 32,
-    reloadTime: 1.35,
+    reloadTime: 1.3,
     auto: true
   },
   shotgun: {
     id: 'shotgun',
     name: 'ESCOPETA 12/70',
-    damage: 22,
-    cooldown: 0.66,
-    range: 38,
-    spread: 0.088,
-    adsSpread: 0.052,
-    pellets: 6,
+    damage: 21,
+    cooldown: 0.64,
+    range: 40,
+    spread: 0.084,
+    adsSpread: 0.048,
+    pellets: 7,
     magSize: 6,
-    reloadTime: 1.55,
+    reloadTime: 1.5,
     auto: false
+  },
+  fal: {
+    id: 'fal',
+    name: 'FUSIL FAL 7.62',
+    damage: 56,
+    cooldown: 0.24,
+    range: 125,
+    spread: 0.022,
+    adsSpread: 0.003,
+    pellets: 1,
+    magSize: 20,
+    reloadTime: 1.45,
+    auto: true
+  },
+  molotov: {
+    id: 'molotov',
+    name: 'CÓCTEL MOLOTOV',
+    damage: 65,
+    cooldown: 0.85,
+    range: 34,
+    spread: 0,
+    adsSpread: 0,
+    pellets: 1,
+    magSize: 4,
+    reloadTime: 1.8,
+    auto: false,
+    isThrowable: true
   }
 };
 
@@ -49,34 +76,45 @@ const CASING_SHELL_MAT = new THREE.MeshStandardMaterial({ color: 0xc92a2a, rough
 const FLASH_GEO = new THREE.SphereGeometry(0.28, 8, 8);
 const FLASH_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 2.5, 0.9) });
 
+const MOLOTOV_PROJ_GEO = new THREE.CylinderGeometry(0.055, 0.065, 0.28, 8);
+const MOLOTOV_PROJ_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 1.5, 0.3) });
+const FLAME_CONE_GEO = new THREE.ConeGeometry(0.42, 1.4, 7);
+const FLAME_RING_GEO = new THREE.CircleGeometry(3.8, 18);
+FLAME_RING_GEO.rotateX(-Math.PI / 2);
+
 /**
- * Upgraded Firearm System (BAIRES: SIN LEY v2.5):
- * - Per-weapon magazines + realistic Reload (key R or auto on empty)
- * - Tightened spread when Aiming Down Sights (ADS / Right-Click) or Crouching
- * - Ejected spinning brass casings / red shotgun shells + glowing tracers + muzzle flash
- * - Dynamic crosshair bloom + Hitmarker feedback (normal hit vs kill!)
+ * Upgraded 5-Weapon Tactical Arsenal (BAIRES: SIN LEY v3.0):
+ * - 1: Bersa 9mm, 2: Subfusil FMK-3, 3: Escopeta 12/70, 4: Fusil FAL 7.62mm, 5: Cóctel Molotov
+ * - Headshot 2x critical hits with distinct crit hitmarker
+ * - Parabolic throwable Molotovs that shatter into burning 3D fire zones
+ * - Magazines + Reload (R), ADS accuracy bonus, crouching bonus, ejected spinning brass casings
  */
 export class WeaponSystem {
   constructor(scene) {
     this.scene = scene;
     this.current = WEAPONS.pistol;
-    this.shotgunUnlocked = false;
+    this.shotgunUnlocked = true;
     this.cooldown = 0;
 
     this.ammo = {
       pistol: WEAPONS.pistol.magSize,
       smg: WEAPONS.smg.magSize,
-      shotgun: WEAPONS.shotgun.magSize
+      shotgun: WEAPONS.shotgun.magSize,
+      fal: WEAPONS.fal.magSize,
+      molotov: WEAPONS.molotov.magSize
     };
     this.reloading = false;
     this.reloadTimer = 0;
 
-    // HUD feedback states
     this.crosshairBloom = 0;
     this.hitmarkerTimer = 0;
     this.hitmarkerKill = false;
+    this.hitmarkerCrit = false;
 
     this.effects = [];
+    this.projectiles = [];
+    this.fireZones = [];
+
     this.muzzleFlash = new THREE.Mesh(FLASH_GEO, FLASH_MAT);
     this.muzzleFlash.visible = false;
     this.muzzleFlashTimer = 0;
@@ -91,31 +129,52 @@ export class WeaponSystem {
     return this.current.magSize;
   }
 
+  getReloadProgress() {
+    if (!this.reloading || this.current.reloadTime <= 0) return 0;
+    return Math.max(0, Math.min(1, 1 - this.reloadTimer / this.current.reloadTime));
+  }
+
   refillMagazines() {
     this.ammo.pistol = WEAPONS.pistol.magSize;
     this.ammo.smg = WEAPONS.smg.magSize;
     this.ammo.shotgun = WEAPONS.shotgun.magSize;
+    this.ammo.fal = WEAPONS.fal.magSize;
+    this.ammo.molotov = WEAPONS.molotov.magSize;
     this.reloading = false;
     this.reloadTimer = 0;
     this.cooldown = 0;
     this.crosshairBloom = 0;
     this.hitmarkerTimer = 0;
+    this.hitmarkerCrit = false;
+    this._clearProjectilesAndFire();
+  }
+
+  _clearProjectilesAndFire() {
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
+    this.projectiles = [];
+    for (const f of this.fireZones) {
+      this.scene.remove(f.group);
+      f.ringMat.dispose();
+      f.flameMat.dispose();
+    }
+    this.fireZones = [];
   }
 
   switchWeapon(weaponId, player) {
     if (!WEAPONS[weaponId]) return;
-    if (weaponId === 'shotgun' && !this.shotgunUnlocked) return;
     if (this.current.id === weaponId) return;
     this.current = WEAPONS[weaponId];
     this.reloading = false;
     this.reloadTimer = 0;
-    this.cooldown = 0.16;
+    this.cooldown = 0.14;
     player.setWeaponVisual(weaponId);
   }
 
   unlockShotgun(player) {
     this.shotgunUnlocked = true;
     this.ammo.shotgun = WEAPONS.shotgun.magSize;
+    this.ammo.fal = WEAPONS.fal.magSize;
+    this.ammo.molotov = WEAPONS.molotov.magSize;
     this.switchWeapon('shotgun', player);
   }
 
@@ -143,16 +202,43 @@ export class WeaponSystem {
 
     this.ammo[wId]--;
     this.cooldown = this.current.cooldown;
-    player.aimTimer = 0.75;
-    player.recoilKick = wId === 'shotgun' ? 1.0 : wId === 'pistol' ? 0.65 : 0.35;
-    this.crosshairBloom = Math.min(1.0, this.crosshairBloom + (wId === 'shotgun' ? 0.65 : wId === 'smg' ? 0.22 : 0.32));
+    player.aimTimer = 0.78;
 
-    const camPos = camera.position.clone();
     const baseDir = new THREE.Vector3();
     camera.getWorldDirection(baseDir);
-
     player.yaw = Math.atan2(baseDir.x, baseDir.z);
 
+    // Throwable Molotov Cocktail!
+    if (this.current.isThrowable) {
+      player.recoilKick = 0.7;
+      const startPos = player.getMuzzleWorldPos();
+      const throwSpeed = isAds ? 24 : 20;
+      const projMesh = new THREE.Mesh(MOLOTOV_PROJ_GEO, MOLOTOV_PROJ_MAT);
+      projMesh.position.copy(startPos);
+      this.scene.add(projMesh);
+      this.projectiles.push({
+        mesh: projMesh,
+        x: startPos.x,
+        y: startPos.y,
+        z: startPos.z,
+        vx: baseDir.x * throwSpeed,
+        vy: Math.max(3.5, baseDir.y * throwSpeed + 6.5),
+        vz: baseDir.z * throwSpeed,
+        life: 3.5,
+        onHitCallback
+      });
+      if (audio) audio.playBeep(260, 0.08);
+      if (this.ammo[wId] <= 0) this.startReload(player, audio);
+      return true;
+    }
+
+    player.recoilKick = wId === 'shotgun' ? 1.0 : wId === 'fal' ? 0.85 : wId === 'pistol' ? 0.6 : 0.34;
+    this.crosshairBloom = Math.min(
+      1.0,
+      this.crosshairBloom + (wId === 'shotgun' ? 0.65 : wId === 'fal' ? 0.42 : wId === 'smg' ? 0.2 : 0.3)
+    );
+
+    const camPos = camera.position.clone();
     const muzzlePos = player.getMuzzleWorldPos();
     const range = this.current.range;
     const pelletCount = this.current.pellets || 1;
@@ -163,11 +249,11 @@ export class WeaponSystem {
     this.muzzleFlash.visible = true;
     this.muzzleFlashTimer = 0.06;
 
-    // Eject spinning brass casing / shotgun shell to the right of the gun!
     this._spawnCasing(muzzlePos, player.yaw, wId === 'shotgun');
 
     let anyActorHit = false;
     let anyKill = false;
+    let anyCrit = false;
 
     for (let p = 0; p < pelletCount; p++) {
       const camDir = baseDir.clone();
@@ -184,19 +270,31 @@ export class WeaponSystem {
       let bestDist = staticHit ? staticHit.distance : range;
       let hitType = staticHit ? 'world' : 'none';
       let hitTarget = null;
+      let isHeadshot = false;
       let hitPoint = staticHit
         ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
         : camPos.clone().addScaledVector(camDir, range);
 
-      // Generous humanoid torso/head hit capsule for snappy TPS gunplay
       for (let i = 0; i < targetActors.length; i++) {
         const actor = targetActors[i];
         if (!actor.alive) continue;
-        const t = this._raySphere(camPos, camDir, actor.x, actor.y + 1.15, actor.z, 1.05);
+        // Check crisp headshot sphere first!
+        const tHead = this._raySphere(camPos, camDir, actor.x, actor.y + 1.66, actor.z, 0.36);
+        if (tHead !== null && tHead > 1.0 && tHead < bestDist) {
+          bestDist = tHead;
+          hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
+          hitTarget = actor;
+          isHeadshot = true;
+          hitPoint = camPos.clone().addScaledVector(camDir, tHead);
+          continue;
+        }
+        // Body capsule sphere
+        const t = this._raySphere(camPos, camDir, actor.x, actor.y + 1.05, actor.z, 0.96);
         if (t !== null && t > 1.0 && t < bestDist) {
           bestDist = t;
           hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
           hitTarget = actor;
+          isHeadshot = false;
           hitPoint = camPos.clone().addScaledVector(camDir, t);
         }
       }
@@ -209,39 +307,132 @@ export class WeaponSystem {
           bestDist = t;
           hitType = 'vehicle';
           hitTarget = v;
+          isHeadshot = false;
           hitPoint = camPos.clone().addScaledVector(camDir, t);
         }
       }
 
-      this._spawnTracer(muzzlePos, hitPoint, new THREE.Color(2.6, 2.1, 0.85));
+      const tracerCol = wId === 'fal' ? new THREE.Color(3.2, 2.4, 0.7) : new THREE.Color(2.6, 2.1, 0.85);
+      this._spawnTracer(muzzlePos, hitPoint, tracerCol);
       if (hitType !== 'none') {
         const isFlesh = hitType === 'npc' || hitType === 'police_officer';
-        const sparkColor = isFlesh ? new THREE.Color(2.4, 0.25, 0.25) : new THREE.Color(2.8, 1.9, 0.65);
+        const sparkColor = isHeadshot
+          ? new THREE.Color(3.2, 1.8, 0.2)
+          : isFlesh
+            ? new THREE.Color(2.4, 0.25, 0.25)
+            : new THREE.Color(2.8, 1.9, 0.65);
         this._spawnSparks(hitPoint, sparkColor, pelletCount > 1 ? 3 : 6);
       }
 
+      const finalDmg = isHeadshot ? this.current.damage * 2.0 : this.current.damage;
       if (onHitCallback) {
-        const res = onHitCallback(hitType, hitTarget, hitPoint, this.current.damage);
+        const res = onHitCallback(hitType, hitTarget, hitPoint, finalDmg, isHeadshot);
         if (hitType === 'npc' || hitType === 'police_officer' || hitType === 'vehicle') {
           anyActorHit = true;
+          if (isHeadshot) anyCrit = true;
           if (res && res.killed) anyKill = true;
         }
       }
     }
 
     if (anyActorHit) {
-      this.hitmarkerTimer = anyKill ? 0.26 : 0.16;
+      this.hitmarkerTimer = anyKill || anyCrit ? 0.28 : 0.16;
       this.hitmarkerKill = anyKill;
+      this.hitmarkerCrit = anyCrit;
     }
 
-    if (audio) audio.playGunshot(wId === 'smg', wId === 'shotgun' ? 1.35 : 1.0);
+    if (audio) {
+      const vol = wId === 'shotgun' ? 1.4 : wId === 'fal' ? 1.25 : 1.0;
+      audio.playGunshot(wId === 'smg', vol);
+    }
 
-    // Auto-reload cleanly when magazine hits 0
     if (this.ammo[wId] <= 0) {
       this.startReload(player, audio);
     }
 
     return true;
+  }
+
+  _detonateMolotov(x, z, actors, vehicles, audio, onHitCallback) {
+    if (audio) audio.playExplosion();
+    this._spawnSparks(new THREE.Vector3(x, 0.6, z), new THREE.Color(3.5, 1.5, 0.2), 14);
+
+    // Create burning 3D fire zone!
+    const g = new THREE.Group();
+    g.position.set(x, 0.08, z);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.6, 0.9, 0.15),
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const ring = new THREE.Mesh(FLAME_RING_GEO, ringMat);
+    g.add(ring);
+
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.4, 1.45, 0.22),
+      transparent: true,
+      opacity: 0.85
+    });
+    const flames = [];
+    for (let i = 0; i < 7; i++) {
+      const ang = (i / 7) * Math.PI * 2;
+      const rad = i === 0 ? 0 : 1.1 + (i % 3) * 0.75;
+      const cone = new THREE.Mesh(FLAME_CONE_GEO, flameMat);
+      cone.position.set(Math.cos(ang) * rad, 0.65, Math.sin(ang) * rad);
+      cone.scale.setScalar(0.75 + (i % 3) * 0.28);
+      g.add(cone);
+      flames.push(cone);
+    }
+
+    this.scene.add(g);
+    this.fireZones.push({
+      group: g,
+      flames,
+      ringMat,
+      flameMat,
+      x,
+      z,
+      radius: 4.5,
+      life: 5.2,
+      maxLife: 5.2,
+      tickTimer: 0,
+      onHitCallback
+    });
+
+    // Immediate blast damage to actors & vehicles inside radius
+    this._applyFireDamage(x, z, 4.8, 52, actors, vehicles, onHitCallback);
+  }
+
+  _applyFireDamage(fx, fz, radius, dmg, actors, vehicles, onHitCallback) {
+    const rSq = radius * radius;
+    if (actors) {
+      for (let i = 0; i < actors.length; i++) {
+        const a = actors[i];
+        if (!a.alive) continue;
+        const dx = a.x - fx;
+        const dz = a.z - fz;
+        if (dx * dx + dz * dz < rSq && onHitCallback) {
+          const hitType = a.isPoliceOfficer ? 'police_officer' : 'npc';
+          const res = onHitCallback(hitType, a, new THREE.Vector3(a.x, 1, a.z), dmg, false);
+          this.hitmarkerTimer = 0.2;
+          if (res && res.killed) this.hitmarkerKill = true;
+        }
+      }
+    }
+    if (vehicles) {
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        if (v.exploded) continue;
+        const dx = v.x - fx;
+        const dz = v.z - fz;
+        if (dx * dx + dz * dz < (radius + v.halfL) * (radius + v.halfL) && onHitCallback) {
+          onHitCallback('vehicle', v, new THREE.Vector3(v.x, 1, v.z), dmg * 0.85, false);
+        }
+      }
+    }
   }
 
   fireHostile(shooter, player, audio) {
@@ -255,9 +446,9 @@ export class WeaponSystem {
     if (audio) audio.playGunshot(false, 0.55);
 
     const dist = Math.hypot(player.x - shooter.x, player.z - shooter.z);
-    let hitChance = dist < 18 ? 0.58 : 0.38;
-    if (player.dodgeTimer > 0) hitChance = 0.0; // Dodge roll grants invulnerability!
-    else if (player.isCrouching) hitChance *= 0.65; // Crouching reduces incoming hit chance!
+    let hitChance = dist < 18 ? 0.56 : 0.36;
+    if (player.dodgeTimer > 0) hitChance = 0.0;
+    else if (player.isCrouching) hitChance *= 0.65;
 
     if (Math.random() < hitChance) {
       if (player.inVehicle) {
@@ -266,7 +457,9 @@ export class WeaponSystem {
         player.takeDamage(shooter.isPoliceOfficer ? 9 : 11);
       }
       this._spawnSparks(end, new THREE.Color(2.4, 0.25, 0.25), 4);
+      return true;
     }
+    return false;
   }
 
   _raySphere(origin, dir, cx, cy, cz, radius) {
@@ -329,7 +522,7 @@ export class WeaponSystem {
     }
   }
 
-  update(dt) {
+  update(dt, collisions = null, actors = null, vehicles = null, audio = null) {
     if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
     if (this.crosshairBloom > 0) this.crosshairBloom = Math.max(0, this.crosshairBloom - dt * 2.8);
     if (this.hitmarkerTimer > 0) this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
@@ -348,6 +541,52 @@ export class WeaponSystem {
       if (this.muzzleFlashTimer <= 0) this.muzzleFlash.visible = false;
     }
 
+    // Update thrown Molotov projectiles
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life -= dt;
+      p.vy -= 19.5 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.mesh.position.set(p.x, p.y, p.z);
+      p.mesh.rotation.x += dt * 11;
+      p.mesh.rotation.z += dt * 7;
+
+      const hitWall = collisions ? collisions.resolveCircle(p.x, p.z, 0.25).hit : false;
+      if (p.y <= 0.25 || hitWall || p.life <= 0) {
+        this.scene.remove(p.mesh);
+        this.projectiles.splice(i, 1);
+        this._detonateMolotov(p.x, p.z, actors, vehicles, audio, p.onHitCallback);
+      }
+    }
+
+    // Update active burning fire zones!
+    const now = performance.now() * 0.012;
+    for (let i = this.fireZones.length - 1; i >= 0; i--) {
+      const f = this.fireZones[i];
+      f.life -= dt;
+      if (f.life <= 0) {
+        this.scene.remove(f.group);
+        f.ringMat.dispose();
+        f.flameMat.dispose();
+        this.fireZones.splice(i, 1);
+        continue;
+      }
+      const fade = Math.min(1, f.life / 1.2);
+      f.ringMat.opacity = 0.42 * fade;
+      f.flameMat.opacity = 0.85 * fade;
+      for (let j = 0; j < f.flames.length; j++) {
+        f.flames[j].scale.y = (0.7 + Math.sin(now + j * 1.7) * 0.35) * fade;
+      }
+      f.tickTimer -= dt;
+      if (f.tickTimer <= 0) {
+        f.tickTimer = 0.42;
+        this._applyFireDamage(f.x, f.z, f.radius, 18, actors, vehicles, f.onHitCallback);
+      }
+    }
+
+    // Update tracers, sparks & ejected brass casings
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const e = this.effects[i];
       e.life -= dt;
@@ -370,7 +609,7 @@ export class WeaponSystem {
             e.mesh.rotation.z += dt * 12;
             if (e.mesh.position.y < 0.32) {
               e.mesh.position.y = 0.32;
-              e.vy = Math.abs(e.vy) * 0.35;
+              e.vy = Math.abs(e.vy) * 0.32;
               e.vx *= 0.65;
               e.vz *= 0.65;
             }

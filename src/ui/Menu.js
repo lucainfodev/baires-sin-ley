@@ -54,6 +54,8 @@ export class Menu {
     for (const b of md.blocks) {
       let col = '#1d2532';
       if (b.type === 'park') col = '#1b3524';
+      else if (b.type === 'residencial') col = '#1c3028';
+      else if (b.type === 'campo' || b.type === 'estancia') col = '#21341d';
       else if (b.type === 'puerto' || b.type === 'puerto_dock') col = '#232832';
       else if (b.type === 'garage') col = '#352e1e';
       else if (b.type === 'callejon') col = '#321e22';
@@ -103,7 +105,9 @@ export class Menu {
       { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z - 22, text: 'TALLER EL RUSO' },
       { x: LANDMARKS.PLAZA.x, z: LANDMARKS.PLAZA.z, text: 'PLAZA PORTEÑA' },
       { x: LANDMARKS.CALLEJON_SUR.x, z: LANDMARKS.CALLEJON_SUR.z + 24, text: 'SAN TELMO' },
-      { x: LANDMARKS.PUERTO_DARSENA.x - 18, z: LANDMARKS.PUERTO_DARSENA.z - 22, text: 'DÁRSENA SUR' }
+      { x: LANDMARKS.PUERTO_DARSENA.x - 18, z: LANDMARKS.PUERTO_DARSENA.z - 22, text: 'DÁRSENA SUR' },
+      { x: LANDMARKS.RESIDENCIAL_BELGRANO.x, z: LANDMARKS.RESIDENCIAL_BELGRANO.z, text: 'BELGRANO RESIDENCIAL' },
+      { x: LANDMARKS.CAMPO_ESTANCIA.x + 12, z: LANDMARKS.CAMPO_ESTANCIA.z - 16, text: 'ESTANCIA LA PAMPA' }
     ];
     ctx.font = '700 11px "Barlow Condensed", Arial, sans-serif';
     ctx.textAlign = 'center';
@@ -184,7 +188,7 @@ export class Menu {
           <div class="ctrl-row"><kbd>CLICK DER</kbd><span>Apuntar sobre el hombro (ADS)</span></div>
           <div class="ctrl-row"><kbd>CLICK IZQ</kbd><span>Disparar</span></div>
           <div class="ctrl-row"><kbd>R</kbd><span>Recargar arma</span></div>
-          <div class="ctrl-row"><kbd>1 / 2 / 3</kbd><span>9mm · Subfusil · Escopeta</span></div>
+          <div class="ctrl-row"><kbd>1 - 5</kbd><span>9mm · FMK-3 · Escopeta · FAL · Molotov</span></div>
           <div class="ctrl-row"><kbd>MOUSE · Q / Z</kbd><span>Girar cámara</span></div>
         </div>
         <div class="ctrl-col">
@@ -364,7 +368,7 @@ export class Menu {
             </button>
             <button class="nav-item" data-action="panel-map">
               <span class="nav-label">MAPA DE BAIRES</span>
-              <span class="nav-meta">608m · 5 locales</span>
+              <span class="nav-meta">752m · Ciudad, Belgrano y Campo</span>
             </button>
             <button class="nav-item" data-action="panel-settings">
               <span class="nav-label">AJUSTES Y GRÁFICOS</span>
@@ -432,7 +436,7 @@ export class Menu {
     const save = this.cb.getSavedSummary ? this.cb.getSavedSummary() : null;
     if (save) {
       this.elNavContinue.classList.remove('hidden');
-      this.elNavContinueMeta.textContent = `$${save.money.toLocaleString('es-AR')} ARS · ${save.missionsCompleted}/4 misiones`;
+      this.elNavContinueMeta.textContent = `$${save.money.toLocaleString('es-AR')} ARS · ${save.missionsCompleted}/${MISSIONS_DATA.length} misiones`;
       this.elNavNewLabel.textContent = 'NUEVA PARTIDA';
       this._setFocusedNav(0);
     } else {
@@ -666,7 +670,7 @@ export class Menu {
       ? 'La Federal te encerró y te llevó directo a la comisaría.'
       : 'Te dejaron tirado en el asfalto porteño.';
     this.elEndMoney.textContent = `$${Math.floor(money).toLocaleString('es-AR')} ARS`;
-    this.elEndMissions.textContent = `${missionsCompleted}/4 MISIONES`;
+    this.elEndMissions.textContent = `${missionsCompleted}/${MISSIONS_DATA.length} MISIONES`;
 
     this.titleScreen.classList.add('hidden');
     this.pauseScreen.classList.add('hidden');

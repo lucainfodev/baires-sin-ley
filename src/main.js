@@ -158,10 +158,14 @@ class Game {
     const presets = [
       { type: 'taxi', x: gx - 8, z: gz + 20, yaw: Math.PI / 2 },
       { type: 'sedan', x: gx + 9, z: gz + 20, yaw: -Math.PI / 2 },
+      { type: 'moto', x: gx - 2, z: gz + 17, yaw: 0, color: 0xb81d24 },
       { type: 'pickup', x: gx - 12, z: gz + 8, yaw: 0 },
       { type: 'sport', x: -116, z: -80, yaw: Math.PI / 2, color: 0x1c54b8 },
       { type: 'police', x: -64, z: 0, yaw: Math.PI / 2 },
-      { type: 'pickup', x: 244, z: 62, yaw: Math.PI }
+      { type: 'pickup', x: 244, z: 62, yaw: Math.PI },
+      { type: 'moto', x: LANDMARKS.RESIDENCIAL_BELGRANO.x + 14, z: LANDMARKS.RESIDENCIAL_BELGRANO.z + 24, yaw: Math.PI, color: 0x1b4e8c },
+      { type: 'pickup', x: LANDMARKS.CAMPO_ESTANCIA.x + 2, z: LANDMARKS.CAMPO_ESTANCIA.z + 18, yaw: Math.PI / 2, color: 0x783822 },
+      { type: 'moto', x: LANDMARKS.CAMPO_ESTANCIA.x - 10, z: LANDMARKS.CAMPO_ESTANCIA.z + 16, yaw: 0, color: 0xd47d17 }
     ];
 
     for (const p of presets) {
@@ -219,7 +223,7 @@ class Game {
       this.missions.prepareCurrentMissionStart();
     } else {
       this.player.money = 0;
-      this.weapons.shotgunUnlocked = false;
+      this.weapons.shotgunUnlocked = true;
       this.weapons.switchWeapon('pistol', this.player);
       this.player.applyOutfitIndex(0);
       this.missions.startCampaign();
@@ -335,6 +339,12 @@ class Game {
       if (impactSpeed > 13) {
         this.engine.addScreenShake(0.42, 0.22);
       }
+      // Hard collision on a Motorcycle throws the rider off cleanly!
+      if (vehicle.isMoto && impactSpeed > 16.5) {
+        this.player.exitVehicle(this.collisions);
+        this.player.knockdownTimer = 0.85;
+        this.player.takeDamage(Math.min(26, impactSpeed * 1.1));
+      }
     }
   }
 
@@ -385,14 +395,19 @@ class Game {
 
     this.engine.updateAtmosphere(dt);
 
-    // 1. Weapon switching (1 = 9mm, 2 = Subfusil FMK-3, 3 = Escopeta 12/70)
+    // 1. Weapon switching (1: 9mm, 2: FMK-3, 3: Escopeta, 4: FAL 7.62, 5: Molotov)
     if (input.wasPressed('Digit1')) this.weapons.switchWeapon('pistol', player);
     if (input.wasPressed('Digit2')) this.weapons.switchWeapon('smg', player);
     if (input.wasPressed('Digit3')) this.weapons.switchWeapon('shotgun', player);
+    if (input.wasPressed('Digit4')) this.weapons.switchWeapon('fal', player);
+    if (input.wasPressed('Digit5')) this.weapons.switchWeapon('molotov', player);
+
+    const signalState = this.city.getSignalAxisState();
+    const isArrestAnim = !!this.police.arrestSequence;
 
     // 2. Enter Shop/Property Door OR Enter/Exit Vehicle (F or E)
-    const nearbyVehicle = player.inVehicle ? null : this._findClosestEnterableVehicle();
-    if (input.wasPressed('KeyF') || input.wasPressed('KeyE')) {
+    const nearbyVehicle = player.inVehicle || isArrestAnim ? null : this._findClosestEnterableVehicle();
+    if (!isArrestAnim && (input.wasPressed('KeyF') || input.wasPressed('KeyE'))) {
       if (player.inVehicle) {
         player.exitVehicle(this.collisions);
       } else if (this.interiors.tryInteractDoor(player)) {
@@ -428,16 +443,16 @@ class Game {
     }
 
     // 4. Player Reload (R on foot) & Shooting (Left Click, with Right-Click ADS & Ctrl Crouch bonuses!)
-    if (!player.inVehicle && player.alive) {
+    const allActors = [
+      ...this.npcManager.getAllLivingNPCs(),
+      ...this.police.getLivingOfficers()
+    ];
+    if (!isArrestAnim && !player.inVehicle && player.alive) {
       if (input.wasPressed('KeyR')) {
         this.weapons.startReload(player, this.audio);
       }
       const wantsShoot = this.weapons.current.auto ? input.mouseDown : input.mouseJustPressed;
       if (wantsShoot) {
-        const allActors = [
-          ...this.npcManager.getAllLivingNPCs(),
-          ...this.police.getLivingOfficers()
-        ];
         const fired = this.weapons.firePlayer(
           player,
           this.engine.camera,
@@ -458,7 +473,7 @@ class Game {
               if (!target.isHostile && killed) this.police.addCrime(1);
               return { killed };
             } else if (hitType === 'vehicle' && target) {
-              target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'));
+              target.takeDamage(dmg * 0.85, (v) => this._handleVehicleCrash(v, 'explode'), 'front');
               if (target.isPolice) this.police.addCrime(1);
               return { killed: target.exploded };
             } else if (this.police.isAnyPoliceNear(player.x, player.z, 48)) {
@@ -468,7 +483,8 @@ class Game {
           }
         );
         if (fired) {
-          this.engine.addScreenShake(this.weapons.current.id === 'shotgun' ? 0.34 : 0.14, 0.08);
+          const shakeAmt = this.weapons.current.id === 'shotgun' ? 0.34 : this.weapons.current.id === 'fal' ? 0.24 : 0.14;
+          this.engine.addScreenShake(shakeAmt, 0.08);
           const mPos = player.getMuzzleWorldPos();
           this.engine.triggerFlashLight(mPos.x, mPos.y, mPos.z, 0xffc864, 6.5, 0.07);
         }
@@ -506,15 +522,23 @@ class Game {
       );
     }
 
-    // 6. Traffic & Police AI (motorized + on-foot officers who chase, shoot & arrest!)
-    this.traffic.update(dt, player, this.collisions, this.city.getSignalAxisState(), this.audio);
+    // 6. Traffic & Police AI (signal-obeying traffic + erratic police + on-foot tackle & cuffing arrest!)
+    this.traffic.update(dt, player, this.collisions, signalState, this.audio, this.npcManager.civilians);
     const policeStatus = this.police.update(
       dt,
       player,
       this.collisions,
       (v, evt, spd) => this._handleVehicleCrash(v, evt, spd),
-      (officer, targetPlayer) => this.weapons.fireHostile(officer, targetPlayer, this.audio)
+      (officer, targetPlayer) => {
+        const hit = this.weapons.fireHostile(officer, targetPlayer, this.audio);
+        if (hit) this.police.notifyPoliceDamagedPlayer();
+      }
     );
+
+    if (policeStatus.justEscaped) {
+      this.audio.playBeep(820, 0.22);
+      this.hud.showSubtitle('RADIO:', 'Perdiste a la Federal. Estás limpio por ahora.');
+    }
 
     // 7. Exact 2D OBB SAT Vehicle-vs-Vehicle Collisions (2 solver iterations for rock-solid pileups!)
     for (let pass = 0; pass < 2; pass++) {
@@ -530,10 +554,12 @@ class Game {
     }
 
     // 8. Player, NPCs, Weapons, Missions, Activities & Rent Accumulation
-    player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
-      this.audio.playImpact(impactSpeed);
-      this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
-    });
+    if (!policeStatus.arrestingAnim) {
+      player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
+        this.audio.playImpact(impactSpeed);
+        this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
+      });
+    }
 
     this.npcManager.update(
       dt,
@@ -547,10 +573,11 @@ class Game {
           this.npcManager.alertPanic(victim.x, victim.z, 35);
           this.audio.playImpact(10);
         }
-      }
+      },
+      signalState
     );
 
-    this.weapons.update(dt);
+    this.weapons.update(dt, this.collisions, allActors, this.vehicles, this.audio);
     this.missions.update(dt, player);
     if (this.missions.missionsCompleted > prevMissionsCompleted) {
       this.saveProgress();
@@ -561,7 +588,11 @@ class Game {
     // 9. Camera, Dynamic Lights, Zone Chunk Streaming, Audio & HUD
     const camTarget = player.inVehicle || player;
     this.engine.updateDynamicLights(dt, player);
-    this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions);
+    if (policeStatus.arrestingAnim) {
+      this.engine.updateArrestCamera(dt, player);
+    } else {
+      this.engine.updateCamera(dt, camTarget, !!player.inVehicle, input, this.collisions);
+    }
     this.city.update(dt, camTarget.x, camTarget.z, this.engine.currentRainStrength);
 
     this.audio.updateContinuous(
@@ -588,10 +619,10 @@ class Game {
       muted: this.audio.muted
     });
 
-    if (!player.alive) {
-      this._triggerEnd('wasted');
-    } else if (policeStatus.busted) {
+    if (policeStatus.busted) {
       this._triggerEnd('busted');
+    } else if (!player.alive && !policeStatus.arrestingAnim) {
+      this._triggerEnd('wasted');
     }
 
     input.endFrame();

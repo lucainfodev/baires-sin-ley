@@ -196,6 +196,8 @@ export class HUD {
     for (const b of md.blocks) {
       let col = '#2a313d';
       if (b.type === 'park') col = '#1f3b26';
+      else if (b.type === 'residencial') col = '#253830';
+      else if (b.type === 'campo' || b.type === 'estancia') col = '#2b3d22';
       else if (b.type === 'puerto' || b.type === 'puerto_dock') col = '#2c2f36';
       else if (b.type === 'garage') col = '#403824';
       else if (b.type === 'callejon') col = '#3d2528';
@@ -321,10 +323,10 @@ export class HUD {
     this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
     const ammoText = weapon.reloading
       ? 'RECARGANDO...'
-      : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  ${weapon.shotgunUnlocked ? '[1-3]' : '[1-2]'}`;
+      : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [1-5]`;
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
 
-    const showReticle = !player.inVehicle && player.alive && !interiors.isIndoors();
+    const showReticle = !player.inVehicle && player.alive && !interiors.isIndoors() && !police.arrestSequence;
     this.elCrosshair.classList.toggle('visible', showReticle);
     if (showReticle) {
       const spreadScale = (player.isAiming ? 0.72 : 1.0) + weapon.crosshairBloom * 0.65;
@@ -333,21 +335,31 @@ export class HUD {
       const hitVis = weapon.hitmarkerTimer > 0;
       this.elHitmarker.classList.toggle('visible', hitVis);
       this.elHitmarker.classList.toggle('kill', hitVis && weapon.hitmarkerKill);
+      this.elHitmarker.classList.toggle('crit', hitVis && weapon.hitmarkerCrit && !weapon.hitmarkerKill);
     }
 
-    // On-foot police arrest progress warning bar
+    // On-foot police arrest progress warning bar + cuffing animation banner
     const bustPct = Math.round((police.bustedProgress || 0) * 100);
-    this.elArrestBar.classList.toggle('visible', bustPct > 4 && !interiors.isIndoors());
-    if (bustPct > 4) {
-      this.elArrestFill.style.width = `${bustPct}%`;
+    const showArrest = (bustPct > 4 || !!police.arrestSequence) && !interiors.isIndoors();
+    this.elArrestBar.classList.toggle('visible', showArrest);
+    if (showArrest) {
+      this.elArrestFill.style.width = `${police.arrestSequence ? 100 : bustPct}%`;
+      const lbl = this.elArrestBar.querySelector('.hud-arrest-label');
+      if (lbl) {
+        lbl.textContent = police.arrestSequence
+          ? '¡ALTO! QUEDÁS DETENIDO — ESPOSANDO...'
+          : '¡ALTO! POLICÍA — ARRESTANDO...';
+      }
     }
 
-    if (this._cache.stars !== police.wantedStars) {
-      this._cache.stars = police.wantedStars;
+    // Wanted Stars: solid when spotted by Police, rapidly blinking when EVADING!
+    const starStateKey = `${police.wantedStars}_${police.isEvading ? 'ev' : 'sp'}`;
+    if (this._cache.stars !== starStateKey) {
+      this._cache.stars = starStateKey;
       for (let i = 0; i < 5; i++) {
         const active = i < police.wantedStars;
         this.elStars[i].classList.toggle('active', active);
-        this.elStars[i].classList.toggle('flashing', active && police.wantedStars >= 1);
+        this.elStars[i].classList.toggle('flashing', active && police.isEvading);
       }
     }
 

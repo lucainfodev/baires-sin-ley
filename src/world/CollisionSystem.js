@@ -3,7 +3,7 @@
  * camera occlusion raycasts, and weapon hit detection.
  */
 export class CollisionSystem {
-  constructor(worldMin = -304, worldMax = 304, cellSize = 32) {
+  constructor(worldMin = -448, worldMax = 304, cellSize = 32) {
     this.worldMin = worldMin;
     this.worldMax = worldMax;
     this.cellSize = cellSize;

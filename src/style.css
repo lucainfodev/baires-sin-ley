@@ -578,6 +578,11 @@ button:focus-visible {
   background: #ff3b3b;
 }
 
+.ch-hitmarker.crit::before,
+.ch-hitmarker.crit::after {
+  background: #f4c65d;
+}
+
 .ch-hitmarker::before {
   transform: translate(-50%, -50%) rotate(45deg);
 }

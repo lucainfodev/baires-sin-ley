@@ -1,7 +1,8 @@
 import { LANDMARKS } from '../world/CityBuilder.js';
 
 /**
- * 4 chained playable noir missions in sober Rioplatense Spanish.
+ * 6 chained complex multi-stage noir missions in sober Rioplatense Spanish (v3.0),
+ * spanning Microcentro, Puerto, San Telmo, Zona Residencial (Belgrano), and Campo (Estancia La Pampa).
  */
 export const MISSIONS_DATA = [
   {
@@ -9,8 +10,12 @@ export const MISSIONS_DATA = [
     title: 'LA ENCOMIENDA',
     reward: 15000,
     startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
-    timeLimit: 95,
+    timeLimit: 110,
     deliveryPoint: { x: LANDMARKS.PUERTO_DARSENA.x, z: LANDMARKS.PUERTO_DARSENA.z },
+    ambushGuards: [
+      { x: LANDMARKS.PUERTO_DARSENA.x - 9, z: LANDMARKS.PUERTO_DARSENA.z + 6 },
+      { x: LANDMARKS.PUERTO_DARSENA.x - 6, z: LANDMARKS.PUERTO_DARSENA.z - 8 }
+    ],
     dialogueStart: [
       {
         speaker: 'EL RUSO:',
@@ -18,13 +23,19 @@ export const MISSIONS_DATA = [
       },
       {
         speaker: 'EL RUSO:',
-        text: 'Agarrate el Taxi o el Sedán que dejé acá afuera y pisalo hasta el Puerto. No te duermas con el reloj.'
+        text: 'Agarrate el Taxi, el Sedán o la Moto de acá afuera y pisalo hasta el Puerto. Ojo que puede haber emboscada en el muelle.'
+      }
+    ],
+    dialogueAmbush: [
+      {
+        speaker: 'MATÓN DEL PUERTO:',
+        text: '¡Quieto ahí! Ese paquete ahora es de la banda del muelle. ¡Abran fuego!'
       }
     ],
     dialogueComplete: [
       {
         speaker: 'EL RUSO:',
-        text: 'Limpio, pibe. Acá tenés tus $15.000. Pasá de nuevo por el taller cuando quieras otro laburo.'
+        text: 'Limpio, pibe. Te sacaste a los piratas de encima. Acá tenés tus $15.000.'
       }
     ]
   },
@@ -38,17 +49,23 @@ export const MISSIONS_DATA = [
     dialogueStart: [
       {
         speaker: 'EL RUSO:',
-        text: 'Un financista dejó un Deportivo estacionado a metros del Obelisco. Lo quiero adentro de este galpón.'
+        text: 'Un financista dejó un Deportivo Tuned a metros del Obelisco. Lo quiero entero adentro de este galpón.'
       },
       {
         speaker: 'EL RUSO:',
-        text: 'Ojo que tiene alarma satelital: apenas lo pongas en marcha te va a caer la Federal encima.'
+        text: 'Tiene alarma satelital: apenas lo muevas te cae la Federal. Perdelos por las calles antes de volver al taller.'
       }
     ],
     dialogueStolen: [
       {
         speaker: 'RADIO POLICIAL:',
-        text: 'Atención móviles, robo de vehículo en Avenida 9 de Julio y Corrientes. Intercepten al sospechoso.'
+        text: 'Atención móviles, robo de deportivo en Av. 9 de Julio y Corrientes. Intercepten al sospechoso.'
+      }
+    ],
+    dialogueLostCops: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Bien ahí, los dejaste pagando! Ahora traé el Deportivo al Taller El Ruso sin levantar sospechas.'
       }
     ],
     dialogueComplete: [
@@ -69,33 +86,43 @@ export const MISSIONS_DATA = [
       { x: LANDMARKS.CALLEJON_SUR.x + 4.5, z: LANDMARKS.CALLEJON_SUR.z + 6 },
       { x: LANDMARKS.CALLEJON_SUR.x, z: LANDMARKS.CALLEJON_SUR.z - 5 }
     ],
+    reinforcementSpawns: [
+      { x: LANDMARKS.CALLEJON_SUR.x - 6, z: LANDMARKS.CALLEJON_SUR.z - 16 },
+      { x: LANDMARKS.CALLEJON_SUR.x + 6, z: LANDMARKS.CALLEJON_SUR.z - 15 }
+    ],
     dialogueStart: [
       {
         speaker: 'EL RUSO:',
-        text: 'Tres matones de la banda del Sur me apretaron un contacto en el callejón de San Telmo.'
+        text: 'Los matones de la banda del Sur me apretaron un contacto en el callejón de San Telmo.'
       },
       {
         speaker: 'EL RUSO:',
-        text: 'Cargá la 9mm o el subfusil (teclas 1 y 2), bajate allá, liquidalos a los tres y salí entero.'
+        text: 'Probá la Escopeta (3), el FAL 7.62 (4) o tirales una Molotov (5). Liquidalos a todos y salí entero.'
+      }
+    ],
+    dialogueWave2: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Cuidado, pibe! Llegaron refuerzos por la entrada del callejón. ¡No dejes uno en pie!'
       }
     ],
     dialogueCleared: [
       {
         speaker: 'EL RUSO:',
-        text: 'Eso era lo que había que hacer. Salí del callejón antes de que lleguen los patrulleros.'
+        text: 'Eso era lo que había que hacer. Salí de San Telmo antes de que cierre la Federal.'
       }
     ],
     dialogueComplete: [
       {
         speaker: 'EL RUSO:',
-        text: 'Impecable. $50.000 más. Nos queda un último golpe grande para irnos de Baires.'
+        text: 'Impecable. $50.000 más. Se vienen los trabajos pesados en Belgrano y el Campo.'
       }
     ]
   },
   {
     id: 4,
     title: 'FUGA POR LA DÁRSENA',
-    reward: 100000,
+    reward: 85000,
     startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
     suitcases: [
       { x: -116, z: -116, label: 'Plaza Porteña' },
@@ -106,11 +133,11 @@ export const MISSIONS_DATA = [
     dialogueStart: [
       {
         speaker: 'EL RUSO:',
-        text: 'Se pudrió todo: allanaron la financiera y la Federal nos tiene marcados con 3 estrellas.'
+        text: 'Allanaron la financiera y la Federal nos tiene marcados con 3 estrellas.'
       },
       {
         speaker: 'EL RUSO:',
-        text: 'Juntá las 3 valijas con la guita repartidas por la ciudad y rajá a toda velocidad hasta la Dársena Sur.'
+        text: 'Juntá las 3 valijas con la guita repartidas por la ciudad y rajá a fondo hasta la Dársena Sur.'
       }
     ],
     dialogueAllBags: [
@@ -122,7 +149,92 @@ export const MISSIONS_DATA = [
     dialogueComplete: [
       {
         speaker: 'EL RUSO:',
-        text: '¡Lo lograste, loco! $100.000 en la bolsa. Baires ya es nuestra. Disfrutá la ciudad libre.'
+        text: '¡Gran jugada! $85.000 en la bolsa. Ahora vamos por la banda de Belgrano.'
+      }
+    ]
+  },
+  {
+    id: 5,
+    title: 'CONTRABANDO EN BELGRANO',
+    reward: 120000,
+    startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
+    motoSpawn: { x: LANDMARKS.GARAGE.x + 11, z: LANDMARKS.GARAGE.z + 16, yaw: 0 },
+    targetTruck: { x: LANDMARKS.RESIDENCIAL_BELGRANO.x, z: LANDMARKS.RESIDENCIAL_BELGRANO.z - 22, yaw: Math.PI / 2 },
+    guards: [
+      { x: LANDMARKS.RESIDENCIAL_BELGRANO.x - 6, z: LANDMARKS.RESIDENCIAL_BELGRANO.z - 18 },
+      { x: LANDMARKS.RESIDENCIAL_BELGRANO.x + 6, z: LANDMARKS.RESIDENCIAL_BELGRANO.z - 18 },
+      { x: LANDMARKS.RESIDENCIAL_BELGRANO.x - 4, z: LANDMARKS.RESIDENCIAL_BELGRANO.z - 26 },
+      { x: LANDMARKS.RESIDENCIAL_BELGRANO.x + 5, z: LANDMARKS.RESIDENCIAL_BELGRANO.z - 26 }
+    ],
+    returnPoint: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 12 },
+    dialogueStart: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Un cartel rival estacionó una camioneta cargada de contrabando en la zona residencial de Belgrano.'
+      },
+      {
+        speaker: 'EL RUSO:',
+        text: 'Te dejé una Moto 150cc afuera. Subí al norte, reventales la camioneta con el FAL (4) o Molotovs (5), bajá a los guardias y perdé a la cana.'
+      }
+    ],
+    dialogueDestroyed: [
+      {
+        speaker: 'RADIO POLICIAL:',
+        text: 'Explosión y tiroteo en Zona Residencial Belgrano. Móviles converjan al sector norte.'
+      }
+    ],
+    dialogueCleared: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Trabajo sucio impecable! Perdiste a la Federal. Volvé al Taller El Ruso a cobrar.'
+      }
+    ],
+    dialogueComplete: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Tremendo golpe en Belgrano. $120.000 tuyos. Preparate porque el último laburo nos lleva al Campo.'
+      }
+    ]
+  },
+  {
+    id: 6,
+    title: 'ESCAPE A LA PAMPA',
+    reward: 200000,
+    startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
+    stashPoint: { x: LANDMARKS.PUERTO_DARSENA.x - 14, z: LANDMARKS.PUERTO_DARSENA.z },
+    stashGuards: [
+      { x: LANDMARKS.PUERTO_DARSENA.x - 18, z: LANDMARKS.PUERTO_DARSENA.z + 6 },
+      { x: LANDMARKS.PUERTO_DARSENA.x - 10, z: LANDMARKS.PUERTO_DARSENA.z + 6 },
+      { x: LANDMARKS.PUERTO_DARSENA.x - 18, z: LANDMARKS.PUERTO_DARSENA.z - 6 },
+      { x: LANDMARKS.PUERTO_DARSENA.x - 10, z: LANDMARKS.PUERTO_DARSENA.z - 6 }
+    ],
+    estanciaPoint: { x: LANDMARKS.CAMPO_GALPON.x, z: LANDMARKS.CAMPO_GALPON.z + 12 },
+    dialogueStart: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Es el golpe final, hermano. La caja fuerte del Puerto está llena antes del embarque.'
+      },
+      {
+        speaker: 'EL RUSO:',
+        text: 'Entrá a la Dársena Sur, bajá a la custodia, agarrá el botín y escapá hacia el oeste hasta la Estancia La Pampa en el campo.'
+      }
+    ],
+    dialogueStashGrabbed: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Tenés el botín! Toda la Federal está detrás tuyo. Cruzá la ciudad al oeste, perdelos en las rutas del Campo y escondete en Estancia La Pampa.'
+      }
+    ],
+    dialogueSafeRural: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Perdiste a la Federal en el campo! Entrá al patio de Estancia La Pampa para cerrar la fuga.'
+      }
+    ],
+    dialogueComplete: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡HISTÓRICO! $200.000 limpios y la ciudad a tus pies. Ya sos el dueño de Baires y La Pampa.'
       }
     ]
   }
