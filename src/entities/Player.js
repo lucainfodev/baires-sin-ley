@@ -96,6 +96,9 @@ export class Player {
     const leatherMat = new THREE.MeshStandardMaterial({ color: 0x1a1e26, roughness: 0.44, metalness: 0.22 });
     const collarMat = new THREE.MeshStandardMaterial({ color: 0x11141a, roughness: 0.52 });
     const shirtMat = new THREE.MeshStandardMaterial({ color: 0x454e5c, roughness: 0.82 });
+    this.jacketMat = leatherMat;
+    this.shirtMat = shirtMat;
+    this.outfitIndex = 0;
     const jeansMat = new THREE.MeshStandardMaterial({ color: 0x1f2d40, roughness: 0.85 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.72 });
     const faceMat = new THREE.MeshStandardMaterial({ map: this._makeFaceTexture(), roughness: 0.72 });
@@ -268,6 +271,27 @@ export class Player {
     this.smgMesh.visible = false;
     this.rightForearm.add(this.smgMesh);
 
+    // Sawed-off 12/70 Shotgun
+    this.shotgunMesh = new THREE.Group();
+    this.shotgunMesh.position.set(0, -0.29, 0.12);
+    const sgBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.54, 8), gunBodyMat);
+    sgBarrel.rotation.x = Math.PI / 2;
+    sgBarrel.position.set(0, 0.03, 0.24);
+    const sgPump = new THREE.Mesh(
+      new THREE.BoxGeometry(0.065, 0.065, 0.2),
+      new THREE.MeshStandardMaterial({ color: 0x5c361e, roughness: 0.78 })
+    );
+    sgPump.position.set(0, -0.01, 0.24);
+    const sgStock = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, 0.08, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x5c361e, roughness: 0.78 })
+    );
+    sgStock.position.set(0, -0.03, -0.04);
+    sgStock.rotation.x = 0.25;
+    this.shotgunMesh.add(sgBarrel, sgPump, sgStock);
+    this.shotgunMesh.visible = false;
+    this.rightForearm.add(this.shotgunMesh);
+
     // Smooth Two-Segment Capsule Legs + Sculpted Boots with rounded toe-cap
     const makeLeg = (offsetX) => {
       const hip = new THREE.Group();
@@ -314,6 +338,31 @@ export class Player {
   setWeaponVisual(weaponId) {
     this.pistolMesh.visible = weaponId === 'pistol';
     this.smgMesh.visible = weaponId === 'smg';
+    if (this.shotgunMesh) this.shotgunMesh.visible = weaponId === 'shotgun';
+  }
+
+  cycleOutfit() {
+    const outfits = [
+      { name: 'Campera de Cuero Negra', jacket: 0x1a1e26, shirt: 0x454e5c },
+      { name: 'Piloto Noir Gris Porteño', jacket: 0x454c57, shirt: 0x1b2029 },
+      { name: 'Campera Bordo de Barrio', jacket: 0x5e1e26, shirt: 0xd0d4dc }
+    ];
+    this.outfitIndex = (this.outfitIndex + 1) % outfits.length;
+    const o = outfits[this.outfitIndex];
+    this.jacketMat.color.setHex(o.jacket);
+    this.shirtMat.color.setHex(o.shirt);
+    return o.name;
+  }
+
+  applyOutfitIndex(idx) {
+    const outfits = [
+      { jacket: 0x1a1e26, shirt: 0x454e5c },
+      { jacket: 0x454c57, shirt: 0x1b2029 },
+      { jacket: 0x5e1e26, shirt: 0xd0d4dc }
+    ];
+    this.outfitIndex = Math.max(0, Math.min(outfits.length - 1, idx | 0));
+    this.jacketMat.color.setHex(outfits[this.outfitIndex].jacket);
+    this.shirtMat.color.setHex(outfits[this.outfitIndex].shirt);
   }
 
   enterVehicle(vehicle) {
@@ -562,15 +611,17 @@ export class Player {
       this.grounded = true;
     }
 
-    // Static building/world collisions
-    const res = collisions.resolveCircle(this.x, this.z, this.radius);
-    this.x = res.x;
-    this.z = res.z;
-    if (res.hit) {
-      const vn = this.vx * res.normalX + this.vz * res.normalZ;
-      if (vn < 0) {
-        this.vx -= vn * res.normalX;
-        this.vz -= vn * res.normalZ;
+    // Static building/world collisions (skipped indoors where InteriorManager bounds the room)
+    if (collisions) {
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+      if (res.hit) {
+        const vn = this.vx * res.normalX + this.vz * res.normalZ;
+        if (vn < 0) {
+          this.vx -= vn * res.normalX;
+          this.vz -= vn * res.normalZ;
+        }
       }
     }
 

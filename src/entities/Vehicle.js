@@ -269,9 +269,11 @@ export class Vehicle {
     this.vx = 0;
     this.vz = 0;
     this.speed = 0;
+    this.angularVel = 0;
 
     this.halfW = this.spec.width * 0.5;
     this.halfL = this.spec.length * 0.5;
+    this.boundingRadius = Math.hypot(this.halfW, this.halfL);
 
     this.hp = this.spec.maxHp;
     this.maxHp = this.spec.maxHp;
@@ -895,6 +897,14 @@ export class Vehicle {
     const steerBoost = handbrake ? 1.32 : 1.0;
     this.yaw -= steer * this.spec.turnRate * steerBoost * speedFactor * dirSign * dt;
 
+    // Integrate impact spin (PIT maneuvers / corner collisions) with fast tire-grip damping
+    if (Math.abs(this.angularVel) > 0.005) {
+      this.yaw += this.angularVel * dt;
+      this.angularVel *= Math.exp(-5.8 * dt);
+    } else {
+      this.angularVel = 0;
+    }
+
     const activeGrip = handbrake ? this.spec.driftGrip : this.spec.grip;
     latSpeed *= Math.exp(-activeGrip * dt);
 
@@ -1011,43 +1021,128 @@ export class Vehicle {
     }
   }
 
+  /**
+   * Exact 2D Oriented Bounding Box (OBB) collision resolver using SAT
+   * (Separating Axis Theorem) with mass-weighted positional separation,
+   * normal impulse, tangential scrape friction, and realistic corner spin (PIT torque)!
+   */
   static resolveVehiclePair(a, b, onCrash = null) {
     const dx = b.x - a.x;
     const dz = b.z - a.z;
-    const minDist = (a.halfW + b.halfW) * 1.18;
-    const distSq = dx * dx + dz * dz;
-    if (distSq >= minDist * minDist || distSq < 1e-5) return;
 
-    const dist = Math.sqrt(distSq);
-    const nx = dx / dist;
-    const nz = dz / dist;
-    const overlap = minDist - dist;
+    // Ultra-fast broadphase circle rejection
+    const maxR = a.boundingRadius + b.boundingRadius;
+    if (dx * dx + dz * dz >= maxR * maxR) return;
 
-    const totalMass = a.spec.mass + b.spec.mass;
-    const ratioA = b.spec.mass / totalMass;
-    const ratioB = a.spec.mass / totalMass;
+    const sinA = Math.sin(a.yaw);
+    const cosA = Math.cos(a.yaw);
+    const sinB = Math.sin(b.yaw);
+    const cosB = Math.cos(b.yaw);
 
-    a.x -= nx * overlap * ratioA;
-    a.z -= nz * overlap * ratioA;
-    b.x += nx * overlap * ratioB;
-    b.z += nz * overlap * ratioB;
+    // Local orthonormal axes: Forward = (sin, cos), Right = (cos, -sin)
+    const aFx = sinA, aFz = cosA;
+    const aRx = cosA, aRz = -sinA;
+    const bFx = sinB, bFz = cosB;
+    const bRx = cosB, bRz = -sinB;
 
+    let minOverlap = Infinity;
+    let bestNx = 0;
+    let bestNz = 0;
+
+    // Test the 4 SAT separating axes (zero heap allocations!)
+    for (let axisIdx = 0; axisIdx < 4; axisIdx++) {
+      let ux, uz;
+      if (axisIdx === 0) { ux = aRx; uz = aRz; }
+      else if (axisIdx === 1) { ux = aFx; uz = aFz; }
+      else if (axisIdx === 2) { ux = bRx; uz = bRz; }
+      else { ux = bFx; uz = bFz; }
+
+      const projA =
+        Math.abs(ux * aRx + uz * aRz) * a.halfW +
+        Math.abs(ux * aFx + uz * aFz) * a.halfL;
+      const projB =
+        Math.abs(ux * bRx + uz * bRz) * b.halfW +
+        Math.abs(ux * bFx + uz * bFz) * b.halfL;
+
+      const centerDot = dx * ux + dz * uz;
+      const overlap = projA + projB - Math.abs(centerDot);
+      if (overlap <= 0) return; // Separating axis found -> no collision!
+
+      if (overlap < minOverlap) {
+        minOverlap = overlap;
+        const sign = centerDot >= 0 ? 1 : -1;
+        bestNx = ux * sign;
+        bestNz = uz * sign;
+      }
+    }
+
+    const invMassA = a.exploded ? 0.05 : 1 / a.spec.mass;
+    const invMassB = b.exploded ? 0.05 : 1 / b.spec.mass;
+    const invMassSum = invMassA + invMassB;
+    if (invMassSum <= 0) return;
+
+    // 1. Positional separation (with tiny slop to eliminate micro-jitter)
+    const correction = Math.max(0, minOverlap - 0.01) * 0.92;
+    const ratioA = invMassA / invMassSum;
+    const ratioB = invMassB / invMassSum;
+
+    a.x -= bestNx * correction * ratioA;
+    a.z -= bestNz * correction * ratioA;
+    b.x += bestNx * correction * ratioB;
+    b.z += bestNz * correction * ratioB;
+
+    // Sync mesh transforms immediately so cars never visually overlap for a frame
+    a.mesh.position.set(a.x, a.y, a.z);
+    b.mesh.position.set(b.x, b.y, b.z);
+
+    // 2. Relative velocity along collision normal
     const rvx = b.vx - a.vx;
     const rvz = b.vz - a.vz;
-    const velAlongNormal = rvx * nx + rvz * nz;
+    const velAlongNormal = rvx * bestNx + rvz * bestNz;
     if (velAlongNormal > 0) return;
 
-    const restitution = 0.45;
-    const impulse = (-(1 + restitution) * velAlongNormal) / (1 / a.spec.mass + 1 / b.spec.mass);
+    // Realistic metallic crunch restitution (0.28)
+    const restitution = 0.28;
+    const jNormal = (-(1 + restitution) * velAlongNormal) / invMassSum;
 
-    a.vx -= (impulse / a.spec.mass) * nx;
-    a.vz -= (impulse / a.spec.mass) * nz;
-    b.vx += (impulse / b.spec.mass) * nx;
-    b.vz += (impulse / b.spec.mass) * nz;
+    a.vx -= jNormal * invMassA * bestNx;
+    a.vz -= jNormal * invMassA * bestNz;
+    b.vx += jNormal * invMassB * bestNx;
+    b.vz += jNormal * invMassB * bestNz;
 
+    // 3. Tangential friction impulse (realistic metal-on-metal side-swipes)
+    const tx = -bestNz;
+    const tz = bestNx;
+    const velAlongTangent = rvx * tx + rvz * tz;
+    const jTangent = Math.max(-jNormal * 0.28, Math.min(jNormal * 0.28, -velAlongTangent / invMassSum));
+    a.vx -= jTangent * invMassA * tx;
+    a.vz -= jTangent * invMassA * tz;
+    b.vx += jTangent * invMassB * tx;
+    b.vz += jTangent * invMassB * tz;
+
+    // 4. Realistic corner spin torque (PIT maneuver feel!)
+    const contactX = a.x + dx * ratioA;
+    const contactZ = a.z + dz * ratioA;
+    const rAx = contactX - a.x;
+    const rAz = contactZ - a.z;
+    const rBx = contactX - b.x;
+    const rBz = contactZ - b.z;
+    const impX = bestNx * jNormal;
+    const impZ = bestNz * jNormal;
+
+    const torqueA = (rAx * -impZ - rAz * -impX) * invMassA * 0.14;
+    const torqueB = (rBx * impZ - rBz * impX) * invMassB * 0.14;
+    a.angularVel = Math.max(-3.2, Math.min(3.2, a.angularVel + torqueA));
+    b.angularVel = Math.max(-3.2, Math.min(3.2, b.angularVel + torqueB));
+
+    // Sync scalar speeds so HUD & physics stay coherent immediately
+    a.speed = a.vx * aFx + a.vz * aFz;
+    b.speed = b.vx * bFx + b.vz * bFz;
+
+    // 5. Impact damage & FX
     const impactSpeed = -velAlongNormal;
-    if (impactSpeed > 8.5) {
-      const dmg = (impactSpeed - 7) * 1.6;
+    if (impactSpeed > 7.5) {
+      const dmg = (impactSpeed - 6.2) * 1.75;
       a.takeDamage(dmg * ratioA, onCrash ? () => onCrash(a, 'explode') : null);
       b.takeDamage(dmg * ratioB, onCrash ? () => onCrash(b, 'explode') : null);
       if (onCrash) onCrash(a, 'impact', impactSpeed);

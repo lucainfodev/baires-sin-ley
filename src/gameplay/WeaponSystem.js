@@ -8,6 +8,7 @@ export const WEAPONS = {
     cooldown: 0.28,
     range: 75,
     spread: 0.015,
+    pellets: 1,
     auto: false
   },
   smg: {
@@ -17,7 +18,18 @@ export const WEAPONS = {
     cooldown: 0.1,
     range: 65,
     spread: 0.042,
+    pellets: 1,
     auto: true
+  },
+  shotgun: {
+    id: 'shotgun',
+    name: 'ESCOPETA 12/70',
+    damage: 20,
+    cooldown: 0.68,
+    range: 34,
+    spread: 0.095,
+    pellets: 5,
+    auto: false
   }
 };
 
@@ -33,6 +45,7 @@ export class WeaponSystem {
   constructor(scene) {
     this.scene = scene;
     this.current = WEAPONS.pistol;
+    this.shotgunUnlocked = false;
     this.cooldown = 0;
 
     this.effects = []; // tracers, sparks, flashes
@@ -44,8 +57,14 @@ export class WeaponSystem {
 
   switchWeapon(weaponId, player) {
     if (!WEAPONS[weaponId]) return;
+    if (weaponId === 'shotgun' && !this.shotgunUnlocked) return;
     this.current = WEAPONS[weaponId];
     player.setWeaponVisual(weaponId);
+  }
+
+  unlockShotgun(player) {
+    this.shotgunUnlocked = true;
+    this.switchWeapon('shotgun', player);
   }
 
   firePlayer(player, camera, collisions, npcs, vehicles, audio, onHitCallback) {
@@ -53,81 +72,74 @@ export class WeaponSystem {
     this.cooldown = this.current.cooldown;
     player.aimTimer = 0.65;
 
-    // Aim ray from camera center, then trace from muzzle toward aimed world point
     const camPos = camera.position.clone();
-    const camDir = new THREE.Vector3();
-    camera.getWorldDirection(camDir);
-
-    // Add weapon spread
-    camDir.x += (Math.random() - 0.5) * this.current.spread;
-    camDir.y += (Math.random() - 0.5) * this.current.spread;
-    camDir.z += (Math.random() - 0.5) * this.current.spread;
-    camDir.normalize();
+    const baseDir = new THREE.Vector3();
+    camera.getWorldDirection(baseDir);
 
     // Rotate player immediately toward aim direction
-    player.yaw = Math.atan2(camDir.x, camDir.z);
+    player.yaw = Math.atan2(baseDir.x, baseDir.z);
 
     const muzzlePos = player.getMuzzleWorldPos();
     const range = this.current.range;
+    const pelletCount = this.current.pellets || 1;
 
-    // Show muzzle flash
     this.muzzleFlash.position.copy(muzzlePos);
     this.muzzleFlash.visible = true;
-    this.muzzleFlashTimer = 0.055;
+    this.muzzleFlashTimer = 0.065;
 
-    // 1. Check static world hit along camera ray
-    const staticHit = collisions.raycastStatic(
-      camPos.x,
-      camPos.y,
-      camPos.z,
-      camDir.x,
-      camDir.y,
-      camDir.z,
-      range
-    );
-    let bestDist = staticHit ? staticHit.distance : range;
-    let hitType = staticHit ? 'world' : 'none';
-    let hitTarget = null;
-    let hitPoint = staticHit
-      ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
-      : camPos.clone().addScaledVector(camDir, range);
+    for (let p = 0; p < pelletCount; p++) {
+      const camDir = baseDir.clone();
+      camDir.x += (Math.random() - 0.5) * this.current.spread;
+      camDir.y += (Math.random() - 0.5) * this.current.spread;
+      camDir.z += (Math.random() - 0.5) * this.current.spread;
+      camDir.normalize();
 
-    // 2. Check NPCs (cylinder/sphere ray test)
-    for (let i = 0; i < npcs.length; i++) {
-      const npc = npcs[i];
-      if (!npc.alive) continue;
-      const t = this._raySphere(camPos, camDir, npc.x, npc.y + 1.15, npc.z, 0.95);
-      if (t !== null && t > 1.2 && t < bestDist) {
-        bestDist = t;
-        hitType = 'npc';
-        hitTarget = npc;
-        hitPoint = camPos.clone().addScaledVector(camDir, t);
+      const staticHit = collisions.raycastStatic(
+        camPos.x, camPos.y, camPos.z,
+        camDir.x, camDir.y, camDir.z,
+        range
+      );
+      let bestDist = staticHit ? staticHit.distance : range;
+      let hitType = staticHit ? 'world' : 'none';
+      let hitTarget = null;
+      let hitPoint = staticHit
+        ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
+        : camPos.clone().addScaledVector(camDir, range);
+
+      for (let i = 0; i < npcs.length; i++) {
+        const npc = npcs[i];
+        if (!npc.alive) continue;
+        const t = this._raySphere(camPos, camDir, npc.x, npc.y + 1.15, npc.z, 0.95);
+        if (t !== null && t > 1.2 && t < bestDist) {
+          bestDist = t;
+          hitType = 'npc';
+          hitTarget = npc;
+          hitPoint = camPos.clone().addScaledVector(camDir, t);
+        }
       }
-    }
 
-    // 3. Check Vehicles
-    for (let i = 0; i < vehicles.length; i++) {
-      const v = vehicles[i];
-      if (v.exploded) continue;
-      const t = this._raySphere(camPos, camDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
-      if (t !== null && t > 1.5 && t < bestDist) {
-        bestDist = t;
-        hitType = 'vehicle';
-        hitTarget = v;
-        hitPoint = camPos.clone().addScaledVector(camDir, t);
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        if (v.exploded) continue;
+        const t = this._raySphere(camPos, camDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
+        if (t !== null && t > 1.5 && t < bestDist) {
+          bestDist = t;
+          hitType = 'vehicle';
+          hitTarget = v;
+          hitPoint = camPos.clone().addScaledVector(camDir, t);
+        }
       }
+
+      this._spawnTracer(muzzlePos, hitPoint, new THREE.Color(2.6, 2.1, 0.8));
+      if (hitType !== 'none') {
+        const sparkColor = hitType === 'npc' ? new THREE.Color(2.4, 0.25, 0.25) : new THREE.Color(2.8, 1.9, 0.65);
+        this._spawnSparks(hitPoint, sparkColor, pelletCount > 1 ? 3 : 7);
+      }
+
+      if (onHitCallback) onHitCallback(hitType, hitTarget, hitPoint, this.current.damage);
     }
 
-    // Draw glowing HDR tracer line & impact sparks
-    this._spawnTracer(muzzlePos, hitPoint, new THREE.Color(2.6, 2.1, 0.8));
-    if (hitType !== 'none') {
-      const sparkColor = hitType === 'npc' ? new THREE.Color(2.4, 0.25, 0.25) : new THREE.Color(2.8, 1.9, 0.65);
-      this._spawnSparks(hitPoint, sparkColor, hitType === 'npc' ? 6 : 8);
-    }
-
-    if (audio) audio.playGunshot(this.current.id === 'smg');
-    if (onHitCallback) onHitCallback(hitType, hitTarget, hitPoint, this.current.damage);
-
+    if (audio) audio.playGunshot(this.current.id === 'smg', this.current.id === 'shotgun' ? 1.35 : 1.0);
     return true;
   }
 

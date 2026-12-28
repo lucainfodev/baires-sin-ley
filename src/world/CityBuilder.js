@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { GARAGE_SERVICES } from '../config/constants.js';
 
 /**
- * Shared 8x8 Buenos Aires grid specification (608m x 608m).
+ * Shared 8x8 Buenos Aires grid specification (608m x 608m),
+ * partitioned into 4x4 streamable Zone Chunks (16 chunks of 2x2 blocks each).
  */
 export const ROAD_X = [-296, -224, -152, -80, 0, 80, 152, 224, 296];
 export const ROAD_Z = [-296, -224, -152, -80, 0, 80, 152, 224, 296];
@@ -56,12 +57,11 @@ export function getDistrictName(x, z) {
 }
 
 /**
- * BAIRES: SIN LEY v2.0 City Builder:
- * - Instanced Buenos Aires urban furniture: green newsstands (puestos de diarios),
- *   SUBTE B entrances, bus stops (paradas de colectivo), sidewalk trees, trash bins.
- * - Live traffic light controller ('ns_green' / 'ew_green') synchronized with TrafficManager.
- * - Taller El Ruso glowing service bay for Chapa y Pintura & Tuning.
- * - Dynamic rain density controlled by weather + quality preset.
+ * Production-Grade 4x4 Zone Chunk Streaming CityBuilder:
+ * - Global low-cost skeleton (roads, Rio de la Plata, Obelisco, full collision AABBs & minimap data)
+ * - 16 dynamic Zone Chunks (4x4 grid, 2x2 blocks each): lazily built 1 chunk/frame around the player
+ *   and cleanly disposed (geometry.dispose + scene removal) when out of range to keep RAM/VRAM flat!
+ * - Entire exterior wrapped in `exteriorRoot` so entering 3D interiors hides exterior in 1 flag.
  */
 export class CityBuilder {
   constructor(scene, textureGen, collisionSystem) {
@@ -69,25 +69,29 @@ export class CityBuilder {
     this.tex = textureGen;
     this.collisions = collisionSystem;
 
+    // Master container for the whole outdoor city (toggled off cleanly when inside an interior!)
+    this.exteriorRoot = new THREE.Group();
+    this.scene.add(this.exteriorRoot);
+
     this.waterMesh = null;
     this.waterPBR = null;
     this.rainLines = null;
     this.rainMat = null;
     this.rainPositions = null;
-    this.rainCount = 480;
+    this.rainCount = 460;
     this.qualityRainRatio = 0.72;
 
-    // Live Traffic Signal State ('ns_green' = North-South avenues green; 'ew_green' = East-West green)
     this.trafficLightBulbs = [];
     this.trafficLightTimer = 0;
-    this.signalPhase = 0; // 0 = NS green, 1 = EW green
+    this.signalPhase = 0;
 
-    // Batched instance buckets
-    this._corniceTransforms = [];
-    this._balconyTransforms = [];
-    this._tankTransforms = [];
-    this._sidewalkTransforms = [];
-    this._concreteSlabTransforms = [];
+    // 4x4 Streaming state (16 chunks total)
+    this.loadedZones = new Map(); // "zx,zz" -> { group, disposableGeos, trafficBulbs }
+    this.loadQueue = [];
+    this.currentZoneX = -99;
+    this.currentZoneZ = -99;
+    this.streamLoadRadius = 1;   // 3x3 = max 9 active zones around player
+    this.streamUnloadRadius = 2; // hysteresis prevents load/unload thrashing
 
     this.minimapData = {
       worldMin: WORLD_MIN,
@@ -98,6 +102,9 @@ export class CityBuilder {
       buildings: [],
       waterStartX: WORLD_MAX
     };
+
+    // Shared materials & unit geometries created ONCE and reused across all streamed zones
+    this._shared = null;
   }
 
   getSignalAxisState() {
@@ -106,6 +113,18 @@ export class CityBuilder {
 
   setQualityRainRatio(ratio) {
     this.qualityRainRatio = ratio;
+  }
+
+  setExteriorVisible(visible) {
+    this.exteriorRoot.visible = visible;
+  }
+
+  getStreamingStats() {
+    return {
+      loaded: this.loadedZones.size,
+      total: 16,
+      zoneLabel: `${Math.max(0, this.currentZoneX)},${Math.max(0, this.currentZoneZ)}`
+    };
   }
 
   _seededRand(seed) {
@@ -123,16 +142,224 @@ export class CityBuilder {
     return 'barrio';
   }
 
+  _worldToZone(x, z) {
+    const nx = (x - WORLD_MIN) / (WORLD_MAX - WORLD_MIN);
+    const nz = (z - WORLD_MIN) / (WORLD_MAX - WORLD_MIN);
+    return {
+      zx: Math.max(0, Math.min(3, Math.floor(nx * 4))),
+      zz: Math.max(0, Math.min(3, Math.floor(nz * 4)))
+    };
+  }
+
   build() {
+    this._initSharedResources();
+    this._registerStaticCollisionsAndMinimap();
     this._buildGroundAndRoads();
     this._buildWaterAndQuay();
     this._buildObelisco();
-    this._buildCityBlocks();
-    this._flushInstancedDetails();
-    this._buildStreetLightsAndTrafficSignals();
-    this._buildPortenoUrbanProps();
     this._buildSlantedRain();
+
+    // Pre-stream initial zones around Obelisco (for menu) & Garage (for spawn)
+    this.forceLoadAround(0, 0);
     return this.minimapData;
+  }
+
+  _initSharedResources() {
+    const swPBR = this.tex.getSidewalkPBR();
+    const glowTex = this.tex.getGlowSpriteTexture();
+
+    const makeFacadeMat = (variant, seed, emissiveIntensity = 0.9) => {
+      const pbr = this.tex.getBuildingPBR(variant, seed);
+      return new THREE.MeshStandardMaterial({
+        map: pbr.map,
+        normalMap: pbr.normalMap,
+        emissiveMap: pbr.emissiveMap,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity,
+        roughness: 0.85,
+        metalness: variant === 'office' ? 0.12 : 0.05,
+        normalScale: new THREE.Vector2(0.65, 0.65)
+      });
+    };
+
+    const containerColors = ['#8f2c24', '#1f4970', '#9a5a24', '#26593b'];
+    const poolGeo = new THREE.PlaneGeometry(13.5, 13.5);
+    poolGeo.rotateX(-Math.PI / 2);
+
+    this._shared = {
+      unitBox: new THREE.BoxGeometry(1, 1, 1),
+      unitCyl: new THREE.CylinderGeometry(1, 1, 1, 10),
+      poleGeo: new THREE.CylinderGeometry(0.12, 0.18, 7.8, 6),
+      armGeo: new THREE.BoxGeometry(2.5, 0.14, 0.14),
+      bulbGeo: new THREE.BoxGeometry(0.78, 0.24, 0.38),
+      poolGeo,
+      newsBodyGeo: new THREE.BoxGeometry(2.6, 2.3, 1.5),
+      newsRoofGeo: new THREE.BoxGeometry(2.9, 0.24, 2.0),
+      newsRackGeo: new THREE.BoxGeometry(2.2, 0.9, 0.22),
+      binGeo: new THREE.CylinderGeometry(0.32, 0.28, 0.92, 8),
+      treeTrunkGeo: new THREE.CylinderGeometry(0.22, 0.3, 3.2, 6),
+      treeCrownGeo: new THREE.DodecahedronGeometry(2.05, 0),
+      signalBoxGeo: new THREE.BoxGeometry(0.45, 1.35, 0.45),
+      signalLensGeo: new THREE.SphereGeometry(0.16, 6, 6),
+
+      sidewalkMat: new THREE.MeshStandardMaterial({
+        map: swPBR.map,
+        normalMap: swPBR.normalMap,
+        roughness: 0.88,
+        metalness: 0.04,
+        normalScale: new THREE.Vector2(0.55, 0.55)
+      }),
+      concreteMat: new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.88 }),
+      roofMat: new THREE.MeshStandardMaterial({ color: 0x1d2128, roughness: 0.92 }),
+      trimMat: new THREE.MeshStandardMaterial({ color: 0x2c323b, roughness: 0.84 }),
+      balconyMat: new THREE.MeshStandardMaterial({ color: 0x454a52, roughness: 0.86 }),
+      grassMat: new THREE.MeshStandardMaterial({ map: this.tex.getGrassTexture(), roughness: 0.95 }),
+      pathMat: new THREE.MeshStandardMaterial({ color: 0x5c6068, roughness: 0.88 }),
+      trunkMat: new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.95 }),
+      crownMat: new THREE.MeshStandardMaterial({ color: 0x1e3f28, roughness: 0.9 }),
+      jacarandaMat: new THREE.MeshStandardMaterial({ color: 0x4b386b, roughness: 0.88 }),
+      benchMat: new THREE.MeshStandardMaterial({ color: 0x523c29, roughness: 0.82 }),
+      awningRedMat: new THREE.MeshStandardMaterial({ color: 0xa62626, roughness: 0.78 }),
+      awningBlueMat: new THREE.MeshStandardMaterial({ color: 0x1e538c, roughness: 0.78 }),
+      craneMat: new THREE.MeshStandardMaterial({ color: 0xc88f1d, roughness: 0.58, metalness: 0.32 }),
+      poleMat: new THREE.MeshStandardMaterial({ color: 0x262c35, metalness: 0.55, roughness: 0.5 }),
+      bulbMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.82) }),
+      poolMat: new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0xffba63,
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      lampHaloMat: new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0xffc66e,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      signalBoxMat: new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.6 }),
+      newsGreenMat: new THREE.MeshStandardMaterial({ color: 0x164a32, roughness: 0.65, metalness: 0.25 }),
+      newsRackMat: new THREE.MeshStandardMaterial({ color: 0xd6c79c, roughness: 0.85 }),
+      binMat: new THREE.MeshStandardMaterial({ color: 0x2d3845, roughness: 0.7, metalness: 0.35 }),
+      shelterMat: new THREE.MeshStandardMaterial({ color: 0x2a3545, metalness: 0.5, roughness: 0.45 }),
+      busSignMat: new THREE.MeshBasicMaterial({
+        map: this.tex.getSignTexture('PARADA 60', '#0b1c36', '#4dd2ff', '#4dd2ff')
+      }),
+      subteRailMat: new THREE.MeshStandardMaterial({ color: 0x20252c, metalness: 0.7, roughness: 0.4 }),
+      subteHoleMat: new THREE.MeshBasicMaterial({ color: 0x05070b }),
+      subteSignMat: new THREE.MeshBasicMaterial({
+        map: this.tex.getSignTexture('SUBTE  B', '#2b090c', '#ff4757', '#ffdd59'),
+        color: new THREE.Color(1.3, 1.3, 1.3)
+      }),
+
+      officeMats: [0, 1, 2, 3].map((s) => makeFacadeMat('office', s, 0.92)),
+      barrioMats: [0, 1, 2, 3].map((s) => makeFacadeMat('barrio', s, 0.85)),
+      kioscoMats: [0, 1].map((s) => makeFacadeMat('kiosco', s, 1.0)),
+      warehouseMats: [0, 1].map((s) => makeFacadeMat('warehouse', s, 0.8)),
+      containerMats: containerColors.map((col) => {
+        const pbr = this.tex.getContainerPBR(col);
+        return new THREE.MeshStandardMaterial({
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughness: 0.68,
+          metalness: 0.25
+        });
+      }),
+      neonConfigs: [
+        { text: 'KIOSCO 24HS', bg: '#0c1220', fg: '#4de8ff', bd: '#4de8ff', glowHex: 0x4de8ff },
+        { text: 'HOTEL BAIRES', bg: '#1e0814', fg: '#ff4d79', bd: '#ff4d79', glowHex: 0xff4d79 },
+        { text: 'TEATRO SUR', bg: '#201306', fg: '#ffc44d', bd: '#ffc44d', glowHex: 0xffc44d },
+        { text: 'PIZZERÍA', bg: '#1c0a06', fg: '#ff7038', bd: '#ffd166', glowHex: 0xff7038 },
+        { text: 'BAR EL SUR', bg: '#081c16', fg: '#47f5aa', bd: '#47f5aa', glowHex: 0x47f5aa },
+        { text: 'CAMBIO $', bg: '#0a1e10', fg: '#68ff7a', bd: '#68ff7a', glowHex: 0x68ff7a },
+        { text: 'ALMACÉN', bg: '#1c140a', fg: '#ffd460', bd: '#ff8a3d', glowHex: 0xffb347 }
+      ]
+    };
+  }
+
+  /**
+   * Registers lightweight AABB collision boxes & minimap blueprints for all 64 blocks
+   * without instantiating any 3D meshes yet (< 15 KB RAM!).
+   */
+  _registerStaticCollisionsAndMinimap() {
+    for (let gx = 0; gx < 8; gx++) {
+      for (let gz = 0; gz < 8; gz++) {
+        const b = getBlockBounds(gx, gz);
+        const type = this._getBlockType(gx, gz);
+        const seed = gx * 31 + gz * 17 + 7;
+
+        this.minimapData.blocks.push({ minX: b.minX, minZ: b.minZ, w: b.width, d: b.depth, type });
+
+        const addCol = (cx, cz, w, h, d, tag) => {
+          this.collisions.addBox(cx - w * 0.5, cz - d * 0.5, cx + w * 0.5, cz + d * 0.5, h + 0.3, tag);
+          this.minimapData.buildings.push({ x: cx - w * 0.5, z: cz - d * 0.5, w, d });
+        };
+
+        if (type === 'park') {
+          this.collisions.addBox(b.cx - 3.4, b.cz - 3.4, b.cx + 3.4, b.cz + 3.4, 2, 'fountain');
+          for (const [ox, oz] of [[-15, -15], [15, -15], [-15, 15], [15, 15], [-16, -6], [16, 6], [-6, 16], [6, -16]]) {
+            this.collisions.addBox(b.cx + ox - 0.6, b.cz + oz - 0.6, b.cx + ox + 0.6, b.cz + oz + 0.6, 6, 'tree');
+          }
+        } else if (type === 'garage') {
+          addCol(b.cx, b.cz - 14, 42, 9.5, 18, 'garage');
+          addCol(b.cx - 22, b.cz + 8, 4, 4.5, 24, 'wall');
+          addCol(b.cx + 22, b.cz + 8, 4, 4.5, 24, 'wall');
+        } else if (type === 'callejon') {
+          addCol(b.cx - 17, b.cz, 14, 11, 44, 'callejon_wall');
+          addCol(b.cx + 17, b.cz, 14, 10, 44, 'callejon_wall');
+          addCol(b.cx, b.cz + 17, 22, 9.5, 12, 'callejon_wall');
+          this.collisions.addBox(b.cx - 7.7, b.cz - 5.2, b.cx - 5.3, b.cz - 2.8, 2, 'crate');
+          this.collisions.addBox(b.cx + 5.2, b.cz + 1.1, b.cx + 8.4, b.cz + 2.9, 2, 'dumpster');
+        } else if (type === 'puerto_dock') {
+          addCol(b.cx - 10, b.cz - 18, 12, 6, 4, 'container');
+          addCol(b.cx + 8, b.cz - 18, 12, 3, 4, 'container');
+          addCol(b.cx - 10, b.cz + 18, 12, 6, 4, 'container');
+          addCol(b.cx + 8, b.cz + 18, 12, 3, 4, 'container');
+          this.collisions.addBox(b.cx + 12.8, b.cz - 9.2, b.cx + 19.2, b.cz - 2.8, 20, 'crane');
+        } else if (type === 'puerto') {
+          const r = this._seededRand(seed);
+          if (r > 0.45) {
+            addCol(b.cx - 10, b.cz, 22, 10.5, 38, 'puerto');
+            addCol(b.cx + 12, b.cz - 10, 12, 6, 4, 'container');
+            addCol(b.cx + 12, b.cz + 10, 12, 3, 4, 'container');
+          } else {
+            addCol(b.cx - 11, b.cz - 12, 12, 6, 4, 'container');
+            addCol(b.cx - 11, b.cz + 10, 12, 6, 4, 'container');
+            addCol(b.cx + 11, b.cz - 12, 12, 3, 4, 'container');
+            addCol(b.cx + 11, b.cz + 10, 12, 6, 4, 'container');
+            if (b.gz % 2 === 0) {
+              this.collisions.addBox(b.cx + 11.8, b.cz - 3.2, b.cx + 18.2, b.cz + 3.2, 20, 'crane');
+            }
+          }
+        } else if (type === 'centro') {
+          const subOffsets = [[-11.5, -11.5], [11.5, -11.5], [-11.5, 11.5], [11.5, 11.5]];
+          for (let i = 0; i < subOffsets.length; i++) {
+            const r = this._seededRand(seed + i * 13);
+            const w = 18 + r * 3.5;
+            const d = 18 + this._seededRand(seed + i * 29) * 3.5;
+            const nearObelisco = Math.abs(b.cx) < 120 && Math.abs(b.cz) < 120;
+            const h = (nearObelisco ? 24 : 16) + this._seededRand(seed + i * 47) * (nearObelisco ? 26 : 18);
+            addCol(b.cx + subOffsets[i][0], b.cz + subOffsets[i][1], w, h, d, 'centro');
+          }
+        } else {
+          const lots = [
+            { ox: -12, oz: -13, w: 20, d: 18 },
+            { ox: 12, oz: -13, w: 20, d: 18 },
+            { ox: -12, oz: 13, w: 20, d: 18 },
+            { ox: 12, oz: 13, w: 20, d: 18 }
+          ];
+          for (let i = 0; i < lots.length; i++) {
+            const r = this._seededRand(seed + i * 19);
+            const isKiosco = i === 0 && r > 0.35;
+            const h = isKiosco ? 7.8 + r * 3.5 : 8.5 + r * 9;
+            addCol(b.cx + lots[i].ox, b.cz + lots[i].oz, lots[i].w, h, lots[i].d, 'barrio');
+          }
+        }
+      }
+    }
   }
 
   _cloneRoadPBR(pbr, rx, ry) {
@@ -155,7 +382,7 @@ export class CityBuilder {
     baseMesh.rotation.x = -Math.PI / 2;
     baseMesh.position.y = -0.04;
     baseMesh.receiveShadow = true;
-    this.scene.add(baseMesh);
+    this.exteriorRoot.add(baseMesh);
 
     const streetBase = this.tex.getRoadPBR(false);
     const avenueBase = this.tex.getRoadPBR(true);
@@ -192,7 +419,7 @@ export class CityBuilder {
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set(ROAD_X[i], 0.0, 0);
       mesh.receiveShadow = true;
-      this.scene.add(mesh);
+      this.exteriorRoot.add(mesh);
     }
 
     for (let j = 0; j < ROAD_Z.length; j++) {
@@ -202,7 +429,7 @@ export class CityBuilder {
       mesh.rotation.z = Math.PI / 2;
       mesh.position.set(0, 0.012, ROAD_Z[j]);
       mesh.receiveShadow = true;
-      this.scene.add(mesh);
+      this.exteriorRoot.add(mesh);
     }
 
     const unitPlane = new THREE.PlaneGeometry(1, 1);
@@ -219,7 +446,7 @@ export class CityBuilder {
         interInst.setMatrixAt(idx++, dummy.matrix);
       }
     }
-    this.scene.add(interInst);
+    this.exteriorRoot.add(interInst);
   }
 
   _buildWaterAndQuay() {
@@ -236,7 +463,7 @@ export class CityBuilder {
     this.waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(360, 960), waterMat);
     this.waterMesh.rotation.x = -Math.PI / 2;
     this.waterMesh.position.set(WORLD_MAX + 180, -1.6, 0);
-    this.scene.add(this.waterMesh);
+    this.exteriorRoot.add(this.waterMesh);
 
     const quay = new THREE.Mesh(
       new THREE.BoxGeometry(3.2, 2.5, WORLD_MAX - WORLD_MIN + 40),
@@ -244,7 +471,7 @@ export class CityBuilder {
     );
     quay.position.set(WORLD_MAX + 1.2, -0.7, 0);
     quay.receiveShadow = true;
-    this.scene.add(quay);
+    this.exteriorRoot.add(quay);
 
     const bollardGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.85, 8);
     const bollardMat = new THREE.MeshStandardMaterial({ color: 0x22262b, metalness: 0.6, roughness: 0.45 });
@@ -256,41 +483,15 @@ export class CityBuilder {
       dummy.updateMatrix();
       bollardInst.setMatrixAt(i, dummy.matrix);
     }
-    this.scene.add(bollardInst);
+    this.exteriorRoot.add(bollardInst);
 
-    const pierMat = new THREE.MeshStandardMaterial({ color: 0x3f362c, roughness: 0.92 });
-    const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(32, 0.6, 12), pierMat);
+    const pierDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(32, 0.6, 12),
+      new THREE.MeshStandardMaterial({ color: 0x3f362c, roughness: 0.92 })
+    );
     pierDeck.position.set(WORLD_MAX + 16, -0.1, 44);
     pierDeck.receiveShadow = true;
-    this.scene.add(pierDeck);
-
-    const glowTex = this.tex.getGlowSpriteTexture();
-    const beaconGeo = new THREE.SphereGeometry(0.55, 8, 8);
-    const redHdr = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.35, 0.3) });
-    const greenHdr = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 1.9, 0.9) });
-
-    for (let i = 0; i < 6; i++) {
-      const isRed = i % 2 === 0;
-      const bx = WORLD_MAX + 45 + (i % 3) * 32;
-      const bz = -220 + i * 88;
-      const m = new THREE.Mesh(beaconGeo, isRed ? redHdr : greenHdr);
-      m.position.set(bx, 1.1, bz);
-      this.scene.add(m);
-
-      const halo = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: glowTex,
-          color: isRed ? 0xff4040 : 0x38ff98,
-          transparent: true,
-          opacity: 0.45,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false
-        })
-      );
-      halo.position.set(bx, 1.2, bz);
-      halo.scale.set(5.5, 5.5, 1);
-      this.scene.add(halo);
-    }
+    this.exteriorRoot.add(pierDeck);
   }
 
   _buildObelisco() {
@@ -360,126 +561,364 @@ export class CityBuilder {
     obeliskGlow.position.set(0, 10, 0);
     group.add(obeliskGlow);
 
-    this.scene.add(group);
+    this.exteriorRoot.add(group);
     this.collisions.addBox(-5.2, -5.2, 5.2, 5.2, 50, 'obelisco');
   }
 
-  _buildCityBlocks() {
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x1d2128, roughness: 0.92 });
-    const grassMat = new THREE.MeshStandardMaterial({
-      map: this.tex.getGrassTexture(),
-      roughness: 0.95
-    });
+  // ==================== 4x4 ZONE CHUNK STREAMER ====================
 
-    const makeFacadeMat = (variant, seed, emissiveIntensity = 0.9) => {
-      const pbr = this.tex.getBuildingPBR(variant, seed);
-      return new THREE.MeshStandardMaterial({
-        map: pbr.map,
-        normalMap: pbr.normalMap,
-        emissiveMap: pbr.emissiveMap,
-        emissive: new THREE.Color(0xffffff),
-        emissiveIntensity,
-        roughness: 0.85,
-        metalness: variant === 'office' ? 0.12 : 0.05,
-        normalScale: new THREE.Vector2(0.65, 0.65)
-      });
+  forceLoadAround(x, z) {
+    const { zx, zz } = this._worldToZone(x, z);
+    this.currentZoneX = zx;
+    this.currentZoneZ = zz;
+    this.loadQueue = [];
+
+    for (let dz = -this.streamLoadRadius; dz <= this.streamLoadRadius; dz++) {
+      for (let dx = -this.streamLoadRadius; dx <= this.streamLoadRadius; dx++) {
+        const tx = zx + dx;
+        const tz = zz + dz;
+        if (tx < 0 || tx > 3 || tz < 0 || tz > 3) continue;
+        const key = `${tx},${tz}`;
+        if (!this.loadedZones.has(key)) {
+          this._buildZoneChunk(tx, tz);
+        }
+      }
+    }
+    this._unloadDistantZones(zx, zz);
+  }
+
+  _updateZoneStreaming(focusX, focusZ) {
+    const { zx, zz } = this._worldToZone(focusX, focusZ);
+    if (zx !== this.currentZoneX || zz !== this.currentZoneZ) {
+      this.currentZoneX = zx;
+      this.currentZoneZ = zz;
+      this.loadQueue = [];
+
+      // Enqueue missing zones sorted closest-first
+      for (let dz = -this.streamLoadRadius; dz <= this.streamLoadRadius; dz++) {
+        for (let dx = -this.streamLoadRadius; dx <= this.streamLoadRadius; dx++) {
+          const tx = zx + dx;
+          const tz = zz + dz;
+          if (tx < 0 || tx > 3 || tz < 0 || tz > 3) continue;
+          const key = `${tx},${tz}`;
+          if (!this.loadedZones.has(key)) {
+            this.loadQueue.push({ tx, tz, dist: dx * dx + dz * dz });
+          }
+        }
+      }
+      this.loadQueue.sort((a, b) => a.dist - b.dist);
+      this._unloadDistantZones(zx, zz);
+    }
+
+    // Build at most 1 chunk per frame for ZERO stutter!
+    if (this.loadQueue.length > 0) {
+      const next = this.loadQueue.shift();
+      const key = `${next.tx},${next.tz}`;
+      if (!this.loadedZones.has(key)) {
+        this._buildZoneChunk(next.tx, next.tz);
+      }
+    }
+  }
+
+  _unloadDistantZones(curZx, curZz) {
+    for (const [key, zone] of this.loadedZones.entries()) {
+      const [zx, zz] = key.split(',').map(Number);
+      if (Math.max(Math.abs(zx - curZx), Math.abs(zz - curZz)) > this.streamUnloadRadius) {
+        this.exteriorRoot.remove(zone.group);
+        for (let i = 0; i < zone.disposableGeos.length; i++) {
+          zone.disposableGeos[i].dispose();
+        }
+        for (let i = 0; i < zone.disposableMats.length; i++) {
+          zone.disposableMats[i].dispose();
+        }
+        // Remove traffic bulbs belonging to this unloaded zone
+        if (zone.trafficBulbs.length) {
+          const bulbSet = new Set(zone.trafficBulbs);
+          this.trafficLightBulbs = this.trafficLightBulbs.filter((b) => !bulbSet.has(b));
+        }
+        this.loadedZones.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Builds one 2x2-block Zone Chunk (gx: zx*2..zx*2+1, gz: zz*2..zz*2+1) with instanced details.
+   */
+  _buildZoneChunk(zx, zz) {
+    const sh = this._shared;
+    const group = new THREE.Group();
+    const disposableGeos = [];
+    const disposableMats = [];
+    const zoneTrafficBulbs = [];
+
+    const sidewalkT = [];
+    const concreteT = [];
+    const corniceT = [];
+    const balconyT = [];
+    const tankT = [];
+    const newsSpots = [];
+    const binSpots = [];
+    const treeSpots = [];
+    const lampSpots = [];
+
+    const addBuilding = (cx, cz, w, h, d, sideMat, addBalconies = false) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      disposableGeos.push(geo);
+      const mesh = new THREE.Mesh(geo, [sideMat, sideMat, sh.roofMat, sh.roofMat, sideMat, sideMat]);
+      mesh.position.set(cx, h * 0.5 + 0.28, cz);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+
+      corniceT.push({ x: cx, y: h + 0.4, z: cz, sx: w + 0.55, sy: 0.65, sz: d + 0.55 });
+      if (addBalconies && h >= 9) {
+        for (let by = 4.6; by < h - 1.5; by += 3.2) {
+          balconyT.push({ x: cx, y: by, z: cz + d * 0.5 + 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
+          balconyT.push({ x: cx, y: by, z: cz - d * 0.5 - 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
+        }
+      }
     };
 
-    const officeMats = [0, 1, 2, 3].map((s) => makeFacadeMat('office', s, 0.92));
-    const barrioMats = [0, 1, 2, 3].map((s) => makeFacadeMat('barrio', s, 0.85));
-    const kioscoMats = [0, 1].map((s) => makeFacadeMat('kiosco', s, 1.0));
-    const warehouseMats = [0, 1].map((s) => makeFacadeMat('warehouse', s, 0.8));
+    const addNeon = (x, y, z, rotY, cfg, width = 7.2, height = 1.8) => {
+      const tex = this.tex.getSignTexture(cfg.text, cfg.bg, cfg.fg, cfg.bd);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.32, 1.32, 1.32) });
+      const geo = new THREE.PlaneGeometry(width, height);
+      disposableGeos.push(geo);
+      disposableMats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = rotY;
+      group.add(mesh);
+    };
 
-    const containerColors = ['#8f2c24', '#1f4970', '#9a5a24', '#26593b'];
-    const containerMats = containerColors.map((col) => {
-      const pbr = this.tex.getContainerPBR(col);
-      return new THREE.MeshStandardMaterial({
-        map: pbr.map,
-        normalMap: pbr.normalMap,
-        roughness: 0.68,
-        metalness: 0.25
-      });
-    });
+    const addContainerStack = (cx, cz, mat, count) => {
+      const geo = new THREE.BoxGeometry(12, 3.0, 4.0);
+      disposableGeos.push(geo);
+      for (let i = 0; i < count; i++) {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(cx, 0.28 + 1.5 + i * 3.0, cz);
+        m.receiveShadow = true;
+        group.add(m);
+      }
+    };
 
-    const neonConfigs = [
-      { text: 'KIOSCO 24HS', bg: '#0c1220', fg: '#4de8ff', bd: '#4de8ff', glowHex: 0x4de8ff },
-      { text: 'HOTEL BAIRES', bg: '#1e0814', fg: '#ff4d79', bd: '#ff4d79', glowHex: 0xff4d79 },
-      { text: 'TEATRO SUR', bg: '#201306', fg: '#ffc44d', bd: '#ffc44d', glowHex: 0xffc44d },
-      { text: 'PIZZERÍA', bg: '#1c0a06', fg: '#ff7038', bd: '#ffd166', glowHex: 0xff7038 },
-      { text: 'BAR EL SUR', bg: '#081c16', fg: '#47f5aa', bd: '#47f5aa', glowHex: 0x47f5aa },
-      { text: 'CAMBIO $', bg: '#0a1e10', fg: '#68ff7a', bd: '#68ff7a', glowHex: 0x68ff7a },
-      { text: 'ALMACÉN', bg: '#1c140a', fg: '#ffd460', bd: '#ff8a3d', glowHex: 0xffb347 }
-    ];
+    const addCrane = (x, z) => {
+      const cg = new THREE.Group();
+      cg.position.set(x, 0.28, z);
+      const legGeo = new THREE.BoxGeometry(1.1, 18, 1.1);
+      const boomGeo = new THREE.BoxGeometry(24, 1.5, 2.2);
+      disposableGeos.push(legGeo, boomGeo);
+      for (const [lx, lz] of [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]]) {
+        const leg = new THREE.Mesh(legGeo, sh.craneMat);
+        leg.position.set(lx, 9, lz);
+        cg.add(leg);
+      }
+      const boom = new THREE.Mesh(boomGeo, sh.craneMat);
+      boom.position.set(6, 18.2, 0);
+      cg.add(boom);
+      group.add(cg);
+    };
 
-    let neonIdx = 0;
-
-    for (let gx = 0; gx < 8; gx++) {
-      for (let gz = 0; gz < 8; gz++) {
+    for (let gx = zx * 2; gx < zx * 2 + 2; gx++) {
+      for (let gz = zz * 2; gz < zz * 2 + 2; gz++) {
         const b = getBlockBounds(gx, gz);
         const type = this._getBlockType(gx, gz);
-        const blockSeed = gx * 31 + gz * 17 + 7;
-
-        this.minimapData.blocks.push({
-          minX: b.minX,
-          minZ: b.minZ,
-          w: b.width,
-          d: b.depth,
-          type
-        });
+        const seed = gx * 31 + gz * 17 + 7;
 
         if (type === 'puerto' || type === 'puerto_dock') {
-          this._concreteSlabTransforms.push({ x: b.cx, y: 0.14, z: b.cz, sx: b.width, sy: 0.28, sz: b.depth });
+          concreteT.push({ x: b.cx, y: 0.14, z: b.cz, sx: b.width, sy: 0.28, sz: b.depth });
         } else {
-          this._sidewalkTransforms.push({ x: b.cx, y: 0.14, z: b.cz, sx: b.width, sy: 0.28, sz: b.depth });
+          sidewalkT.push({ x: b.cx, y: 0.14, z: b.cz, sx: b.width, sy: 0.28, sz: b.depth });
         }
 
+        // Build block architecture
         if (type === 'park') {
-          this._buildParkBlock(b, grassMat, blockSeed);
+          const gGeo = new THREE.PlaneGeometry(b.width - 8, b.depth - 8);
+          gGeo.rotateX(-Math.PI / 2);
+          disposableGeos.push(gGeo);
+          const grass = new THREE.Mesh(gGeo, sh.grassMat);
+          grass.position.set(b.cx, 0.3, b.cz);
+          grass.receiveShadow = true;
+          group.add(grass);
+
+          const p1Geo = new THREE.PlaneGeometry(5, b.depth - 6);
+          p1Geo.rotateX(-Math.PI / 2);
+          const p2Geo = new THREE.PlaneGeometry(b.width - 6, 5);
+          p2Geo.rotateX(-Math.PI / 2);
+          disposableGeos.push(p1Geo, p2Geo);
+          const p1 = new THREE.Mesh(p1Geo, sh.pathMat);
+          p1.position.set(b.cx, 0.32, b.cz);
+          const p2 = new THREE.Mesh(p2Geo, sh.pathMat);
+          p2.position.set(b.cx, 0.32, b.cz);
+          group.add(p1, p2);
+
+          const fGeo = new THREE.CylinderGeometry(3.4, 3.8, 0.9, 14);
+          disposableGeos.push(fGeo);
+          const fountain = new THREE.Mesh(fGeo, sh.pathMat);
+          fountain.position.set(b.cx, 0.72, b.cz);
+          group.add(fountain);
+
+          for (const [ox, oz] of [[-15, -15], [15, -15], [-15, 15], [15, 15], [-16, -6], [16, 6], [-6, 16], [6, -16]]) {
+            treeSpots.push({ x: b.cx + ox, z: b.cz + oz });
+          }
         } else if (type === 'garage') {
-          this._buildGarageBlock(b, warehouseMats[0], roofMat);
+          addBuilding(b.cx, b.cz - 14, 42, 9.5, 18, sh.warehouseMats[0], false);
+          addBuilding(b.cx - 22, b.cz + 8, 4, 4.5, 24, sh.warehouseMats[0], false);
+          addBuilding(b.cx + 22, b.cz + 8, 4, 4.5, 24, sh.warehouseMats[0], false);
+          addNeon(b.cx, 6.4, b.cz - 4.82, 0, { text: 'TALLER EL RUSO', bg: '#161008', fg: '#ffd04d', bd: '#ffd04d' }, 11.8, 2.4);
+
+          const bayGeo = new THREE.RingGeometry(4.2, 4.8, 28);
+          bayGeo.rotateX(-Math.PI / 2);
+          const bayMat = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(0.35, 1.25, 1.75),
+            transparent: true,
+            opacity: 0.72,
+            side: THREE.DoubleSide
+          });
+          disposableGeos.push(bayGeo);
+          disposableMats.push(bayMat);
+          const bay = new THREE.Mesh(bayGeo, bayMat);
+          bay.position.set(GARAGE_SERVICES.ZONE_X, 0.31, GARAGE_SERVICES.ZONE_Z);
+          group.add(bay);
+
+          const yardLight = new THREE.PointLight(0xffcb78, 3.0, 44, 1.5);
+          yardLight.position.set(b.cx, 7.8, b.cz + 8);
+          group.add(yardLight);
         } else if (type === 'callejon') {
-          this._buildCallejonBlock(b, barrioMats, roofMat);
+          addBuilding(b.cx - 17, b.cz, 14, 11, 44, sh.barrioMats[0], false);
+          addBuilding(b.cx + 17, b.cz, 14, 10, 44, sh.barrioMats[2], false);
+          addBuilding(b.cx, b.cz + 17, 22, 9.5, 12, sh.barrioMats[3], false);
+          addNeon(b.cx, 5.5, b.cz + 10.75, Math.PI, { text: 'BAR LA BOCA', bg: '#1e0608', fg: '#ff3b4e', bd: '#ff3b4e' }, 7.8, 1.9);
+
+          const alleyLight = new THREE.PointLight(0xff4a3d, 2.8, 36, 1.55);
+          alleyLight.position.set(b.cx, 6.2, b.cz + 2);
+          group.add(alleyLight);
         } else if (type === 'puerto_dock') {
-          this._buildPuertoDockBlock(b, warehouseMats[1], containerMats, roofMat);
+          addContainerStack(b.cx - 10, b.cz - 18, sh.containerMats[0], 2);
+          addContainerStack(b.cx + 8, b.cz - 18, sh.containerMats[1], 1);
+          addContainerStack(b.cx - 10, b.cz + 18, sh.containerMats[2], 2);
+          addContainerStack(b.cx + 8, b.cz + 18, sh.containerMats[3], 1);
+          addCrane(b.cx + 16, b.cz - 6);
+          addNeon(b.cx - 10, 6.4, b.cz - 15.75, 0, { text: 'DÁRSENA SUR', bg: '#0a1422', fg: '#4bc6ff', bd: '#4bc6ff' }, 8.8, 2.0);
+          const dockLight = new THREE.PointLight(0x88c8ff, 3.0, 48, 1.5);
+          dockLight.position.set(b.cx, 9.5, b.cz);
+          group.add(dockLight);
         } else if (type === 'puerto') {
-          this._buildPuertoBlock(b, warehouseMats, containerMats, roofMat, blockSeed);
+          const r = this._seededRand(seed);
+          if (r > 0.45) {
+            addBuilding(b.cx - 10, b.cz, 22, 10.5, 38, sh.warehouseMats[seed % 2], false);
+            addContainerStack(b.cx + 12, b.cz - 10, sh.containerMats[seed % 4], 2);
+            addContainerStack(b.cx + 12, b.cz + 10, sh.containerMats[(seed + 1) % 4], 1);
+          } else {
+            addContainerStack(b.cx - 11, b.cz - 12, sh.containerMats[0], 2);
+            addContainerStack(b.cx - 11, b.cz + 10, sh.containerMats[1], 2);
+            addContainerStack(b.cx + 11, b.cz - 12, sh.containerMats[2], 1);
+            addContainerStack(b.cx + 11, b.cz + 10, sh.containerMats[3], 2);
+            if (b.gz % 2 === 0) addCrane(b.cx + 15, b.cz);
+          }
         } else if (type === 'centro') {
-          neonIdx = this._buildCentroBlock(b, officeMats, roofMat, neonConfigs, neonIdx, blockSeed);
+          const subOffsets = [[-11.5, -11.5], [11.5, -11.5], [-11.5, 11.5], [11.5, 11.5]];
+          for (let i = 0; i < subOffsets.length; i++) {
+            const r = this._seededRand(seed + i * 13);
+            const w = 18 + r * 3.5;
+            const d = 18 + this._seededRand(seed + i * 29) * 3.5;
+            const nearObelisco = Math.abs(b.cx) < 120 && Math.abs(b.cz) < 120;
+            const h = (nearObelisco ? 24 : 16) + this._seededRand(seed + i * 47) * (nearObelisco ? 26 : 18);
+            const cx = b.cx + subOffsets[i][0];
+            const cz = b.cz + subOffsets[i][1];
+            addBuilding(cx, cz, w, h, d, sh.officeMats[(seed + i) % 4], false);
+            if (r > 0.42) tankT.push({ x: cx + 2.4, y: h + 2.0, z: cz - 2.2, sx: 1.6, sy: 3.2, sz: 1.6 });
+            if (r > 0.56) {
+              const cfg = sh.neonConfigs[(seed + i) % sh.neonConfigs.length];
+              const faceSouth = subOffsets[i][1] > 0;
+              addNeon(cx, 5.4, faceSouth ? cz + d * 0.5 + 0.16 : cz - d * 0.5 - 0.16, faceSouth ? 0 : Math.PI, cfg, 7.8, 1.9);
+            }
+          }
         } else {
-          neonIdx = this._buildBarrioBlock(b, barrioMats, kioscoMats, roofMat, neonConfigs, neonIdx, blockSeed);
+          const lots = [
+            { ox: -12, oz: -13, w: 20, d: 18 },
+            { ox: 12, oz: -13, w: 20, d: 18 },
+            { ox: -12, oz: 13, w: 20, d: 18 },
+            { ox: 12, oz: 13, w: 20, d: 18 }
+          ];
+          for (let i = 0; i < lots.length; i++) {
+            const lot = lots[i];
+            const r = this._seededRand(seed + i * 19);
+            const isKiosco = i === 0 && r > 0.35;
+            const h = isKiosco ? 7.8 + r * 3.5 : 8.5 + r * 9;
+            const cx = b.cx + lot.ox;
+            const cz = b.cz + lot.oz;
+            addBuilding(cx, cz, lot.w, h, lot.d, isKiosco ? sh.kioscoMats[(seed + i) % 2] : sh.barrioMats[(seed + i) % 4], !isKiosco);
+            if (isKiosco) {
+              addNeon(cx, 4.3, cz - lot.d * 0.5 - 0.16, Math.PI, sh.neonConfigs[0], 6.4, 1.5);
+              const awGeo = new THREE.BoxGeometry(8.5, 0.18, 2.2);
+              disposableGeos.push(awGeo);
+              const awning = new THREE.Mesh(awGeo, (seed + i) % 2 === 0 ? sh.awningRedMat : sh.awningBlueMat);
+              awning.position.set(cx + 3.5, 3.05, cz - lot.d * 0.5 - 1.0);
+              awning.rotation.x = -0.28;
+              group.add(awning);
+            } else if (i === 3 && r > 0.62) {
+              const cfg = sh.neonConfigs[1 + ((seed + i) % (sh.neonConfigs.length - 1))];
+              addNeon(cx, 4.3, cz + lot.d * 0.5 + 0.16, 0, cfg, 6.4, 1.5);
+            }
+          }
+        }
+
+        // Streamed Porteño urban furniture for this block
+        if (type !== 'park' && type !== 'garage' && type !== 'callejon' && gx >= 1 && gx <= 6 && gz >= 1 && gz <= 6) {
+          binSpots.push({ x: b.minX + 1.6, z: b.minZ + 1.6 });
+          if ((gx * 3 + gz) % 3 === 0) newsSpots.push({ x: b.minX + 2.2, z: b.maxZ - 3.6 });
+          if (gx === 3 || gx === 4 || gz === 3 || gz === 4) {
+            treeSpots.push({ x: b.minX + 2.0, z: b.cz - 10 });
+            treeSpots.push({ x: b.maxX - 2.0, z: b.cz + 10 });
+          }
+          // Bus stops along central avenues
+          if (gx === 4 && (gz === 1 || gz === 3 || gz === 5)) {
+            this._addBusStop(group, b.minX + 1.4, b.cz, -Math.PI / 2, disposableGeos);
+          }
+        }
+
+        // Streetlamps & Traffic Signals on corner intersection (gx+1, gz+1)
+        const ri = gx + 1;
+        const rj = gz + 1;
+        if (ri >= 1 && ri < ROAD_X.length - 1 && rj >= 1 && rj < ROAD_Z.length - 1) {
+          if (ri === 4 || rj === 4 || (ri + rj) % 2 === 0) {
+            const rx = ROAD_X[ri];
+            const rz = ROAD_Z[rj];
+            const offX = getRoadHalfWidth(ri) + 1.2;
+            const offZ = getRoadHalfWidth(rj) + 1.2;
+            const corners = ri === 4 || rj === 4 ? [[offX, offZ], [-offX, -offZ]] : [[offX, offZ]];
+            for (let cIdx = 0; cIdx < corners.length; cIdx++) {
+              const [cx, cz] = corners[cIdx];
+              lampSpots.push({
+                px: rx + cx,
+                pz: rz + cz,
+                armDir: cx > 0 ? -1 : 1,
+                hasSignal: (ri === 4 || rj === 4) && cIdx === 0 && !(ri === 4 && rj === 4),
+                isNS: ri === 4,
+                cz
+              });
+            }
+          }
         }
       }
     }
-  }
 
-  _addBuildingMesh(cx, cz, w, h, d, sideMat, roofMat, addCornice = true, addBalconies = false, tag = 'building') {
-    const mats = [sideMat, sideMat, roofMat, roofMat, sideMat, sideMat];
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mats);
-    mesh.position.set(cx, h * 0.5 + 0.28, cz);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.scene.add(mesh);
-
-    if (addCornice) {
-      this._corniceTransforms.push({ x: cx, y: h + 0.4, z: cz, sx: w + 0.55, sy: 0.65, sz: d + 0.55 });
-    }
-
-    if (addBalconies && h >= 9) {
-      for (let by = 4.6; by < h - 1.5; by += 3.2) {
-        this._balconyTransforms.push({ x: cx, y: by, z: cz + d * 0.5 + 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
-        this._balconyTransforms.push({ x: cx, y: by, z: cz - d * 0.5 - 0.35, sx: w * 0.72, sy: 0.24, sz: 0.75 });
+    // SUBTE Línea B entrances inside central zones
+    const subteDefs = [
+      { zx: 1, zz: 2, x: -24, z: 20, rotY: Math.PI },
+      { zx: 2, zz: 1, x: 24, z: -20, rotY: 0 },
+      { zx: 1, zz: 2, x: -92, z: 20, rotY: Math.PI },
+      { zx: 2, zz: 1, x: 92, z: -20, rotY: 0 }
+    ];
+    for (const st of subteDefs) {
+      if (st.zx === zx && st.zz === zz) {
+        this._addSubteEntrance(group, st.x, st.z, st.rotY, disposableGeos);
       }
     }
 
-    this.collisions.addBox(cx - w * 0.5, cz - d * 0.5, cx + w * 0.5, cz + d * 0.5, h + 0.3, tag);
-    this.minimapData.buildings.push({ x: cx - w * 0.5, z: cz - d * 0.5, w, d });
-    return mesh;
-  }
-
-  _flushInstancedDetails() {
-    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    // Flush zone InstancedMeshes
     const dummy = new THREE.Object3D();
-
     const buildInst = (list, geo, mat, receiveShadow = false) => {
       if (!list.length) return;
       const inst = new THREE.InstancedMesh(geo, mat, list.length);
@@ -487,638 +926,121 @@ export class CityBuilder {
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
         dummy.position.set(t.x, t.y, t.z);
-        dummy.scale.set(t.sx, t.sy, t.sz);
-        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(t.sx ?? 1, t.sy ?? 1, t.sz ?? 1);
+        dummy.rotation.set(0, t.ry ?? 0, 0);
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
       }
-      this.scene.add(inst);
+      group.add(inst);
     };
 
-    const swPBR = this.tex.getSidewalkPBR();
-    const sidewalkMat = new THREE.MeshStandardMaterial({
-      map: swPBR.map,
-      normalMap: swPBR.normalMap,
-      roughness: 0.88,
-      metalness: 0.04,
-      normalScale: new THREE.Vector2(0.55, 0.55)
+    buildInst(sidewalkT, sh.unitBox, sh.sidewalkMat, true);
+    buildInst(concreteT, sh.unitBox, sh.concreteMat, true);
+    buildInst(corniceT, sh.unitBox, sh.trimMat, false);
+    buildInst(balconyT, sh.unitBox, sh.balconyMat, false);
+    buildInst(tankT, sh.unitCyl, sh.trimMat, false);
+
+    if (newsSpots.length) {
+      buildInst(newsSpots.map((s) => ({ x: s.x, y: 1.43, z: s.z })), sh.newsBodyGeo, sh.newsGreenMat);
+      buildInst(newsSpots.map((s) => ({ x: s.x, y: 2.65, z: s.z })), sh.newsRoofGeo, sh.newsGreenMat);
+      buildInst(newsSpots.map((s) => ({ x: s.x, y: 1.25, z: s.z + 0.82 })), sh.newsRackGeo, sh.newsRackMat);
+    }
+    if (binSpots.length) {
+      buildInst(binSpots.map((s) => ({ x: s.x, y: 0.74, z: s.z })), sh.binGeo, sh.binMat);
+    }
+    if (treeSpots.length) {
+      buildInst(treeSpots.map((s) => ({ x: s.x, y: 1.88, z: s.z })), sh.treeTrunkGeo, sh.trunkMat);
+      buildInst(treeSpots.map((s, i) => ({ x: s.x, y: 4.3, z: s.z, ry: i * 0.9 })), sh.treeCrownGeo, sh.crownMat);
+    }
+    if (lampSpots.length) {
+      buildInst(lampSpots.map((s) => ({ x: s.px, y: 3.9, z: s.pz })), sh.poleGeo, sh.poleMat);
+      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 1.15, y: 7.7, z: s.pz })), sh.armGeo, sh.poleMat);
+      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 2.1, y: 7.55, z: s.pz })), sh.bulbGeo, sh.bulbMat);
+      buildInst(lampSpots.map((s) => ({ x: s.px + s.armDir * 2.1, y: 0.06, z: s.pz })), sh.poolGeo, sh.poolMat);
+
+      for (const s of lampSpots) {
+        const bx = s.px + s.armDir * 2.1;
+        const halo = new THREE.Sprite(sh.lampHaloMat);
+        halo.position.set(bx, 7.3, s.pz);
+        halo.scale.set(5.4, 5.4, 1);
+        group.add(halo);
+
+        if (s.hasSignal) {
+          const box = new THREE.Mesh(sh.signalBoxGeo, sh.signalBoxMat);
+          box.position.set(s.px + s.armDir * 0.4, 5.1, s.pz);
+          group.add(box);
+          const isGreen = (this.signalPhase === 0 && s.isNS) || (this.signalPhase === 1 && !s.isNS);
+          const lensMat = new THREE.MeshBasicMaterial({
+            color: isGreen ? new THREE.Color(0.25, 2.0, 0.8) : new THREE.Color(2.2, 0.25, 0.25)
+          });
+          disposableMats.push(lensMat);
+          const lens = new THREE.Mesh(sh.signalLensGeo, lensMat);
+          lens.position.set(s.px + s.armDir * 0.4, 5.1, s.pz + (s.cz > 0 ? -0.25 : 0.25));
+          group.add(lens);
+          const bulbRec = { mat: lensMat, isNS: s.isNS };
+          this.trafficLightBulbs.push(bulbRec);
+          zoneTrafficBulbs.push(bulbRec);
+        }
+      }
+    }
+
+    this.exteriorRoot.add(group);
+    this.loadedZones.set(`${zx},${zz}`, {
+      group,
+      disposableGeos,
+      disposableMats,
+      trafficBulbs: zoneTrafficBulbs
     });
-    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.88 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2c323b, roughness: 0.84 });
-    const balconyMat = new THREE.MeshStandardMaterial({ color: 0x454a52, roughness: 0.86 });
-
-    buildInst(this._sidewalkTransforms, unitBox, sidewalkMat, true);
-    buildInst(this._concreteSlabTransforms, unitBox, concreteMat, true);
-    buildInst(this._corniceTransforms, unitBox, trimMat, false);
-    buildInst(this._balconyTransforms, unitBox, balconyMat, false);
-    buildInst(this._tankTransforms, new THREE.CylinderGeometry(1, 1, 1, 10), trimMat, false);
   }
 
-  _addNeonSign(x, y, z, rotY, cfg, width = 7.2, height = 1.8) {
-    const tex = this.tex.getSignTexture(cfg.text, cfg.bg, cfg.fg, cfg.bd);
-    const mat = new THREE.MeshBasicMaterial({
-      map: tex,
-      color: new THREE.Color(1.32, 1.32, 1.32)
-    });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.y = rotY;
-    this.scene.add(mesh);
-
-    const halo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.tex.getGlowSpriteTexture(),
-        color: cfg.glowHex || 0xffc44d,
-        transparent: true,
-        opacity: 0.22,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      })
-    );
-    halo.position.set(x, y, z);
-    halo.scale.set(width * 1.35, height * 2.2, 1);
-    this.scene.add(halo);
-  }
-
-  _buildCentroBlock(b, officeMats, roofMat, neonConfigs, neonIdx, seed) {
-    const subOffsets = [
-      [-11.5, -11.5],
-      [11.5, -11.5],
-      [-11.5, 11.5],
-      [11.5, 11.5]
-    ];
-
-    for (let i = 0; i < subOffsets.length; i++) {
-      const r = this._seededRand(seed + i * 13);
-      const w = 18 + r * 3.5;
-      const d = 18 + this._seededRand(seed + i * 29) * 3.5;
-      const nearObelisco = Math.abs(b.cx) < 120 && Math.abs(b.cz) < 120;
-      const h = (nearObelisco ? 24 : 16) + this._seededRand(seed + i * 47) * (nearObelisco ? 26 : 18);
-
-      const cx = b.cx + subOffsets[i][0];
-      const cz = b.cz + subOffsets[i][1];
-      const mat = officeMats[(seed + i) % officeMats.length];
-
-      this._addBuildingMesh(cx, cz, w, h, d, mat, roofMat, true, false, 'centro');
-
-      if (r > 0.42) {
-        this._tankTransforms.push({ x: cx + 2.4, y: h + 2.0, z: cz - 2.2, sx: 1.6, sy: 3.2, sz: 1.6 });
-      }
-
-      if (r > 0.56) {
-        const cfg = neonConfigs[neonIdx % neonConfigs.length];
-        neonIdx++;
-        const faceSouth = subOffsets[i][1] > 0;
-        const signZ = faceSouth ? cz + d * 0.5 + 0.16 : cz - d * 0.5 - 0.16;
-        const rotY = faceSouth ? 0 : Math.PI;
-        this._addNeonSign(cx, 5.4, signZ, rotY, cfg, 7.8, 1.9);
-      }
-    }
-    return neonIdx;
-  }
-
-  _buildBarrioBlock(b, barrioMats, kioscoMats, roofMat, neonConfigs, neonIdx, seed) {
-    const lots = [
-      { ox: -12, oz: -13, w: 20, d: 18 },
-      { ox: 12, oz: -13, w: 20, d: 18 },
-      { ox: -12, oz: 13, w: 20, d: 18 },
-      { ox: 12, oz: 13, w: 20, d: 18 }
-    ];
-    const awningRedMat = new THREE.MeshStandardMaterial({ color: 0xa62626, roughness: 0.78 });
-    const awningBlueMat = new THREE.MeshStandardMaterial({ color: 0x1e538c, roughness: 0.78 });
-
-    for (let i = 0; i < lots.length; i++) {
-      const lot = lots[i];
-      const r = this._seededRand(seed + i * 19);
-      const isKiosco = i === 0 && r > 0.35;
-      const h = isKiosco ? 7.8 + r * 3.5 : 8.5 + r * 9;
-      const mat = isKiosco
-        ? kioscoMats[(seed + i) % kioscoMats.length]
-        : barrioMats[(seed + i) % barrioMats.length];
-
-      const cx = b.cx + lot.ox;
-      const cz = b.cz + lot.oz;
-      this._addBuildingMesh(cx, cz, lot.w, h, lot.d, mat, roofMat, true, !isKiosco, 'barrio');
-
-      if (isKiosco) {
-        this._addNeonSign(cx, 4.3, cz - lot.d * 0.5 - 0.16, Math.PI, neonConfigs[0], 6.4, 1.5);
-        const awning = new THREE.Mesh(
-          new THREE.BoxGeometry(8.5, 0.18, 2.2),
-          (seed + i) % 2 === 0 ? awningRedMat : awningBlueMat
-        );
-        awning.position.set(cx + 3.5, 3.05, cz - lot.d * 0.5 - 1.0);
-        awning.rotation.x = -0.28;
-        this.scene.add(awning);
-      } else if (i === 3 && r > 0.62) {
-        const cfg = neonConfigs[(neonIdx % (neonConfigs.length - 1)) + 1];
-        neonIdx++;
-        this._addNeonSign(cx, 4.3, cz + lot.d * 0.5 + 0.16, 0, cfg, 6.4, 1.5);
-      }
-    }
-    return neonIdx;
-  }
-
-  _buildParkBlock(b, grassMat, seed) {
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(b.width - 8, b.depth - 8), grassMat);
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.set(b.cx, 0.3, b.cz);
-    grass.receiveShadow = true;
-    this.scene.add(grass);
-
-    const pathMat = new THREE.MeshStandardMaterial({ color: 0x5c6068, roughness: 0.88 });
-    const path1 = new THREE.Mesh(new THREE.PlaneGeometry(5, b.depth - 6), pathMat);
-    path1.rotation.x = -Math.PI / 2;
-    path1.position.set(b.cx, 0.32, b.cz);
-    path1.receiveShadow = true;
-    this.scene.add(path1);
-
-    const path2 = new THREE.Mesh(new THREE.PlaneGeometry(b.width - 6, 5), pathMat);
-    path2.rotation.x = -Math.PI / 2;
-    path2.position.set(b.cx, 0.32, b.cz);
-    path2.receiveShadow = true;
-    this.scene.add(path2);
-
-    const fountain = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.4, 3.8, 0.9, 14),
-      new THREE.MeshStandardMaterial({ color: 0x676d75, roughness: 0.78 })
-    );
-    fountain.position.set(b.cx, 0.72, b.cz);
-    fountain.castShadow = true;
-    this.scene.add(fountain);
-
-    const basin = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.8, 2.8, 0.12, 14),
-      new THREE.MeshStandardMaterial({ color: 0x225577, emissive: 0x0f2f4a, roughness: 0.2 })
-    );
-    basin.position.set(b.cx, 1.15, b.cz);
-    this.scene.add(basin);
-    this.collisions.addBox(b.cx - 3.4, b.cz - 3.4, b.cx + 3.4, b.cz + 3.4, 2, 'fountain');
-
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.95 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0x1c3d27, roughness: 0.88 });
-    const jacarandaMat = new THREE.MeshStandardMaterial({ color: 0x4b386b, roughness: 0.88 });
-    const benchMat = new THREE.MeshStandardMaterial({ color: 0x523c29, roughness: 0.82 });
-
-    const treeSpots = [
-      [-15, -15], [15, -15], [-15, 15], [15, 15],
-      [-16, -6], [16, 6], [-6, 16], [6, -16]
-    ];
-    for (let i = 0; i < treeSpots.length; i++) {
-      const tx = b.cx + treeSpots[i][0];
-      const tz = b.cz + treeSpots[i][1];
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.45, 3.8, 7), trunkMat);
-      trunk.position.set(tx, 2.1, tz);
-      this.scene.add(trunk);
-
-      const crown = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(2.9 + (i % 2) * 0.6, 1),
-        (seed + i) % 3 === 0 ? jacarandaMat : crownMat
-      );
-      crown.position.set(tx, 5.2, tz);
-      crown.castShadow = true;
-      this.scene.add(crown);
-      this.collisions.addBox(tx - 0.6, tz - 0.6, tx + 0.6, tz + 0.6, 6, 'tree');
-    }
-
-    const benchSpots = [
-      [b.cx - 4.2, b.cz - 10, Math.PI / 2],
-      [b.cx + 4.2, b.cz + 10, -Math.PI / 2],
-      [b.cx - 10, b.cz + 4.2, 0],
-      [b.cx + 10, b.cz - 4.2, Math.PI]
-    ];
-    for (const [bx, bz, rot] of benchSpots) {
-      const bench = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.55, 0.9), benchMat);
-      bench.position.set(bx, 0.58, bz);
-      bench.rotation.y = rot;
-      this.scene.add(bench);
-    }
-  }
-
-  _buildGarageBlock(b, warehouseMat, roofMat) {
-    this._addBuildingMesh(b.cx, b.cz - 14, 42, 9.5, 18, warehouseMat, roofMat, true, false, 'garage');
-    this._addBuildingMesh(b.cx - 22, b.cz + 8, 4, 4.5, 24, warehouseMat, roofMat, true, false, 'wall');
-    this._addBuildingMesh(b.cx + 22, b.cz + 8, 4, 4.5, 24, warehouseMat, roofMat, true, false, 'wall');
-
-    this._addNeonSign(
-      b.cx,
-      6.4,
-      b.cz - 4.82,
-      0,
-      { text: 'TALLER EL RUSO', bg: '#161008', fg: '#ffd04d', bd: '#ffd04d', glowHex: 0xffc842 },
-      11.8,
-      2.4
-    );
-
-    // Chapa y Pintura / Tuning illuminated service bay ring on the garage floor
-    const bayRing = new THREE.Mesh(
-      new THREE.RingGeometry(4.2, 4.8, 28),
-      new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0.35, 1.25, 1.75),
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide
-      })
-    );
-    bayRing.rotation.x = -Math.PI / 2;
-    bayRing.position.set(GARAGE_SERVICES.ZONE_X, 0.31, GARAGE_SERVICES.ZONE_Z);
-    this.scene.add(bayRing);
-
-    const yardLight = new THREE.PointLight(0xffcb78, 3.0, 44, 1.5);
-    yardLight.position.set(b.cx, 7.8, b.cz + 8);
-    this.scene.add(yardLight);
-  }
-
-  _buildCallejonBlock(b, barrioMats, roofMat) {
-    this._addBuildingMesh(b.cx - 17, b.cz, 14, 11, 44, barrioMats[0], roofMat, true, false, 'callejon_wall');
-    this._addBuildingMesh(b.cx + 17, b.cz, 14, 10, 44, barrioMats[2], roofMat, true, false, 'callejon_wall');
-    this._addBuildingMesh(b.cx, b.cz + 17, 22, 9.5, 12, barrioMats[3], roofMat, true, false, 'callejon_wall');
-
-    const crateMat = new THREE.MeshStandardMaterial({ color: 0x523f2c, roughness: 0.9 });
-    const dumpMat = new THREE.MeshStandardMaterial({ color: 0x263b2d, roughness: 0.8 });
-
-    const c1 = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.6, 2.4), crateMat);
-    c1.position.set(b.cx - 6.5, 1.08, b.cz - 4);
-    this.scene.add(c1);
-    this.collisions.addBox(b.cx - 7.7, b.cz - 5.2, b.cx - 5.3, b.cz - 2.8, 2, 'crate');
-
-    const d1 = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.5, 1.8), dumpMat);
-    d1.position.set(b.cx + 6.8, 1.03, b.cz + 2);
-    this.scene.add(d1);
-    this.collisions.addBox(b.cx + 5.2, b.cz + 1.1, b.cx + 8.4, b.cz + 2.9, 2, 'dumpster');
-
-    this._addNeonSign(
-      b.cx,
-      5.5,
-      b.cz + 10.75,
-      Math.PI,
-      { text: 'BAR LA BOCA', bg: '#1e0608', fg: '#ff3b4e', bd: '#ff3b4e', glowHex: 0xff3b4e },
-      7.8,
-      1.9
-    );
-
-    const alleyLight = new THREE.PointLight(0xff4a3d, 2.8, 36, 1.55);
-    alleyLight.position.set(b.cx, 6.2, b.cz + 2);
-    this.scene.add(alleyLight);
-  }
-
-  _buildPuertoDockBlock(b, warehouseMat, containerMats, roofMat) {
-    this._addContainerStack(b.cx - 10, b.cz - 18, containerMats[0], 2);
-    this._addContainerStack(b.cx + 8, b.cz - 18, containerMats[1], 1);
-    this._addContainerStack(b.cx - 10, b.cz + 18, containerMats[2], 2);
-    this._addContainerStack(b.cx + 8, b.cz + 18, containerMats[3], 1);
-
-    this._buildPortCrane(b.cx + 16, b.cz - 6);
-
-    this._addNeonSign(
-      b.cx - 10,
-      6.4,
-      b.cz - 15.75,
-      0,
-      { text: 'DÁRSENA SUR', bg: '#0a1422', fg: '#4bc6ff', bd: '#4bc6ff', glowHex: 0x4bc6ff },
-      8.8,
-      2.0
-    );
-
-    const dockLight = new THREE.PointLight(0x88c8ff, 3.0, 48, 1.5);
-    dockLight.position.set(b.cx, 9.5, b.cz);
-    this.scene.add(dockLight);
-  }
-
-  _buildPuertoBlock(b, warehouseMats, containerMats, roofMat, seed) {
-    const r = this._seededRand(seed);
-    if (r > 0.45) {
-      this._addBuildingMesh(b.cx - 10, b.cz, 22, 10.5, 38, warehouseMats[seed % warehouseMats.length], roofMat, true, false, 'puerto');
-      this._addContainerStack(b.cx + 12, b.cz - 10, containerMats[seed % containerMats.length], 2);
-      this._addContainerStack(b.cx + 12, b.cz + 10, containerMats[(seed + 1) % containerMats.length], 1);
-    } else {
-      this._addContainerStack(b.cx - 11, b.cz - 12, containerMats[0], 2);
-      this._addContainerStack(b.cx - 11, b.cz + 10, containerMats[1], 2);
-      this._addContainerStack(b.cx + 11, b.cz - 12, containerMats[2], 1);
-      this._addContainerStack(b.cx + 11, b.cz + 10, containerMats[3], 2);
-      if (b.gz % 2 === 0) {
-        this._buildPortCrane(b.cx + 15, b.cz);
-      }
-    }
-  }
-
-  _addContainerStack(cx, cz, mat, heightCount = 1) {
-    const w = 12;
-    const h = 3.0;
-    const d = 4.0;
-    for (let i = 0; i < heightCount; i++) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      m.position.set(cx, 0.28 + h * 0.5 + i * h, cz);
-      m.receiveShadow = true;
-      this.scene.add(m);
-    }
-    this.collisions.addBox(cx - w * 0.5, cz - d * 0.5, cx + w * 0.5, cz + d * 0.5, heightCount * h + 0.3, 'container');
-    this.minimapData.buildings.push({ x: cx - w * 0.5, z: cz - d * 0.5, w, d });
-  }
-
-  _buildPortCrane(x, z) {
-    const craneMat = new THREE.MeshStandardMaterial({ color: 0xc88f1d, roughness: 0.58, metalness: 0.32 });
+  _addBusStop(parent, x, z, rotY, disposableGeos) {
+    const sh = this._shared;
     const g = new THREE.Group();
     g.position.set(x, 0.28, z);
-
-    const legGeo = new THREE.BoxGeometry(1.1, 18, 1.1);
-    for (const [lx, lz] of [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]]) {
-      const leg = new THREE.Mesh(legGeo, craneMat);
-      leg.position.set(lx, 9, lz);
-      g.add(leg);
-    }
-    const boom = new THREE.Mesh(new THREE.BoxGeometry(24, 1.5, 2.2), craneMat);
-    boom.position.set(6, 18.2, 0);
-    g.add(boom);
-
-    const cab = new THREE.Mesh(
-      new THREE.BoxGeometry(3.2, 2.6, 2.8),
-      new THREE.MeshStandardMaterial({ color: 0xdca936, roughness: 0.5 })
-    );
-    cab.position.set(2, 15.8, 0);
-    g.add(cab);
-
-    this.scene.add(g);
-    this.collisions.addBox(x - 3.2, z - 3.2, x + 3.2, z + 3.2, 20, 'crane');
+    g.rotation.y = rotY;
+    const rGeo = new THREE.BoxGeometry(3.8, 0.14, 1.5);
+    const bGeo = new THREE.BoxGeometry(3.6, 2.4, 0.12);
+    const sGeo = new THREE.PlaneGeometry(1.7, 0.48);
+    disposableGeos.push(rGeo, bGeo, sGeo);
+    const roof = new THREE.Mesh(rGeo, sh.shelterMat);
+    roof.position.set(0, 2.65, 0);
+    const back = new THREE.Mesh(bGeo, sh.shelterMat);
+    back.position.set(0, 1.3, -0.65);
+    const sign = new THREE.Mesh(sGeo, sh.busSignMat);
+    sign.position.set(0, 2.85, 0.78);
+    g.add(roof, back, sign);
+    parent.add(g);
   }
 
-  _buildStreetLightsAndTrafficSignals() {
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x262c35, metalness: 0.55, roughness: 0.5 });
-    const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.82) });
-    const glowTex = this.tex.getGlowSpriteTexture();
-    const lampHaloMat = new THREE.SpriteMaterial({
-      map: glowTex,
-      color: 0xffc66e,
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
+  _addSubteEntrance(parent, x, z, rotY, disposableGeos) {
+    const sh = this._shared;
+    const g = new THREE.Group();
+    g.position.set(x, 0.28, z);
+    g.rotation.y = rotY;
 
-    const signalBoxGeo = new THREE.BoxGeometry(0.45, 1.35, 0.45);
-    const signalLensGeo = new THREE.SphereGeometry(0.16, 6, 6);
-    const signalBoxMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.6 });
+    const hGeo = new THREE.PlaneGeometry(2.6, 4.4);
+    hGeo.rotateX(-Math.PI / 2);
+    const rGeo = new THREE.BoxGeometry(0.12, 1.1, 4.5);
+    const rbGeo = new THREE.BoxGeometry(2.8, 1.1, 0.12);
+    const pGeo = new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6);
+    const sGeo = new THREE.BoxGeometry(2.1, 0.62, 0.16);
+    disposableGeos.push(hGeo, rGeo, rbGeo, pGeo, sGeo);
 
-    const lampSpots = [];
-    for (let i = 1; i < ROAD_X.length - 1; i++) {
-      for (let j = 1; j < ROAD_Z.length - 1; j++) {
-        if (i !== 4 && j !== 4 && (i + j) % 2 !== 0) continue;
-        const rx = ROAD_X[i];
-        const rz = ROAD_Z[j];
-        const offX = getRoadHalfWidth(i) + 1.2;
-        const offZ = getRoadHalfWidth(j) + 1.2;
-        const corners = i === 4 || j === 4 ? [[offX, offZ], [-offX, -offZ]] : [[offX, offZ]];
-        for (let cIdx = 0; cIdx < corners.length; cIdx++) {
-          const [cx, cz] = corners[cIdx];
-          lampSpots.push({
-            px: rx + cx,
-            pz: rz + cz,
-            armDir: cx > 0 ? -1 : 1,
-            hasSignal: (i === 4 || j === 4) && cIdx === 0 && !(i === 4 && j === 4),
-            isNS: i === 4,
-            cz
-          });
-        }
-      }
-    }
+    const hole = new THREE.Mesh(hGeo, sh.subteHoleMat);
+    hole.position.y = 0.04;
+    const railL = new THREE.Mesh(rGeo, sh.subteRailMat);
+    railL.position.set(-1.35, 0.55, 0);
+    const railR = railL.clone();
+    railR.position.x = 1.35;
+    const railBack = new THREE.Mesh(rbGeo, sh.subteRailMat);
+    railBack.position.set(0, 0.55, -2.25);
+    const post = new THREE.Mesh(pGeo, sh.subteRailMat);
+    post.position.set(1.35, 1.6, 2.15);
+    const sign = new THREE.Mesh(sGeo, sh.subteSignMat);
+    sign.position.set(0.55, 3.05, 2.15);
 
-    const n = lampSpots.length;
-    const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.18, 7.8, 6), poleMat, n);
-    const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.5, 0.14, 0.14), poleMat, n);
-    const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.78, 0.24, 0.38), bulbMat, n);
-
-    // Warm sodium-vapor ground light pools under every streetlamp (1 single InstancedMesh draw call!)
-    const poolGeo = new THREE.PlaneGeometry(13.5, 13.5);
-    poolGeo.rotateX(-Math.PI / 2);
-    const poolMat = new THREE.MeshBasicMaterial({
-      map: glowTex,
-      color: 0xffba63,
-      transparent: true,
-      opacity: 0.16,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
-    const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, n);
-
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < n; i++) {
-      const s = lampSpots[i];
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.position.set(s.px, 3.9, s.pz);
-      dummy.updateMatrix();
-      poleInst.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(s.px + s.armDir * 1.15, 7.7, s.pz);
-      dummy.updateMatrix();
-      armInst.setMatrixAt(i, dummy.matrix);
-
-      const bx = s.px + s.armDir * 2.1;
-      dummy.position.set(bx, 7.55, s.pz);
-      dummy.updateMatrix();
-      bulbInst.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(bx, 0.06, s.pz);
-      dummy.updateMatrix();
-      poolInst.setMatrixAt(i, dummy.matrix);
-
-      const halo = new THREE.Sprite(lampHaloMat);
-      halo.position.set(bx, 7.3, s.pz);
-      halo.scale.set(5.4, 5.4, 1);
-      this.scene.add(halo);
-
-      if (s.hasSignal) {
-        const box = new THREE.Mesh(signalBoxGeo, signalBoxMat);
-        box.position.set(s.px + s.armDir * 0.4, 5.1, s.pz);
-        this.scene.add(box);
-
-        const lensMat = new THREE.MeshBasicMaterial({
-          color: s.isNS ? new THREE.Color(0.25, 2.0, 0.8) : new THREE.Color(2.2, 0.25, 0.25)
-        });
-        const lens = new THREE.Mesh(signalLensGeo, lensMat);
-        lens.position.set(s.px + s.armDir * 0.4, 5.1, s.pz + (s.cz > 0 ? -0.25 : 0.25));
-        this.scene.add(lens);
-        this.trafficLightBulbs.push({ mat: lensMat, isNS: s.isNS });
-      }
-    }
-
-    this.scene.add(poleInst, armInst, bulbInst, poolInst);
-  }
-
-  /**
-   * 100% Instanced Buenos Aires street furniture:
-   * - Green Porteño Newsstands (Puestos de Diarios)
-   * - SUBTE Línea B entrances along Av. Corrientes & Av. 9 de Julio
-   * - Bus stops (Paradas de Colectivo Línea 60)
-   * - Sidewalk Trees & Urban Trash Bins
-   */
-  _buildPortenoUrbanProps() {
-    const newsstandSpots = [];
-    const binSpots = [];
-    const treeSpots = [];
-    const busStopSpots = [];
-
-    for (let gx = 1; gx < 7; gx++) {
-      for (let gz = 1; gz < 7; gz++) {
-        const type = this._getBlockType(gx, gz);
-        if (type === 'park' || type === 'garage' || type === 'callejon') continue;
-        const b = getBlockBounds(gx, gz);
-
-        // Trash bins on sidewalk corners
-        binSpots.push({ x: b.minX + 1.6, z: b.minZ + 1.6 });
-        if ((gx + gz) % 2 === 0) {
-          binSpots.push({ x: b.maxX - 1.6, z: b.maxZ - 1.6 });
-        }
-
-        // Iconic green Porteño newsstand on every 3rd block corner
-        if ((gx * 3 + gz) % 3 === 0) {
-          newsstandSpots.push({ x: b.minX + 2.2, z: b.maxZ - 3.6 });
-        }
-
-        // Sidewalk trees along central avenues & residential corridors
-        if (gx === 3 || gx === 4 || gz === 3 || gz === 4) {
-          treeSpots.push({ x: b.minX + 2.0, z: b.cz - 10 });
-          treeSpots.push({ x: b.maxX - 2.0, z: b.cz + 10 });
-        }
-
-        // Bus stops along Av. 9 de Julio (gx=3,4) and Av. Corrientes (gz=3,4)
-        if (gx === 4 && (gz === 1 || gz === 3 || gz === 5)) {
-          busStopSpots.push({ x: b.minX + 1.4, z: b.cz, rotY: -Math.PI / 2 });
-        }
-        if (gz === 4 && (gx === 2 || gx === 5)) {
-          busStopSpots.push({ x: b.cx, z: b.minZ + 1.4, rotY: Math.PI });
-        }
-      }
-    }
-
-    const dummy = new THREE.Object3D();
-
-    // 1. Puestos de Diarios (Iconic Buenos Aires dark-green steel newsstands!)
-    if (newsstandSpots.length) {
-      const greenMat = new THREE.MeshStandardMaterial({ color: 0x164a32, roughness: 0.65, metalness: 0.25 });
-      const rackMat = new THREE.MeshStandardMaterial({ color: 0xd6c79c, roughness: 0.85 });
-      const bodyInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 2.3, 1.5), greenMat, newsstandSpots.length);
-      const roofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.9, 0.24, 2.0), greenMat, newsstandSpots.length);
-      const paperInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.2, 0.9, 0.22), rackMat, newsstandSpots.length);
-
-      for (let i = 0; i < newsstandSpots.length; i++) {
-        const s = newsstandSpots[i];
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.position.set(s.x, 1.43, s.z);
-        dummy.updateMatrix();
-        bodyInst.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(s.x, 2.65, s.z);
-        dummy.updateMatrix();
-        roofInst.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(s.x, 1.25, s.z + 0.82);
-        dummy.updateMatrix();
-        paperInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.scene.add(bodyInst, roofInst, paperInst);
-    }
-
-    // 2. Urban Trash Bins (Tachos)
-    if (binSpots.length) {
-      const binInst = new THREE.InstancedMesh(
-        new THREE.CylinderGeometry(0.32, 0.28, 0.92, 8),
-        new THREE.MeshStandardMaterial({ color: 0x2d3845, roughness: 0.7, metalness: 0.35 }),
-        binSpots.length
-      );
-      for (let i = 0; i < binSpots.length; i++) {
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.position.set(binSpots[i].x, 0.74, binSpots[i].z);
-        dummy.updateMatrix();
-        binInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.scene.add(binInst);
-    }
-
-    // 3. Sidewalk Trees (Instanced Trunks + Crowns -> 2 draw calls!)
-    if (treeSpots.length) {
-      const trunkInst = new THREE.InstancedMesh(
-        new THREE.CylinderGeometry(0.22, 0.3, 3.2, 6),
-        new THREE.MeshStandardMaterial({ color: 0x3b2c20, roughness: 0.95 }),
-        treeSpots.length
-      );
-      const crownInst = new THREE.InstancedMesh(
-        new THREE.DodecahedronGeometry(2.05, 0),
-        new THREE.MeshStandardMaterial({ color: 0x1e3f28, roughness: 0.9 }),
-        treeSpots.length
-      );
-      for (let i = 0; i < treeSpots.length; i++) {
-        dummy.rotation.set(0, i * 0.9, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.position.set(treeSpots[i].x, 1.88, treeSpots[i].z);
-        dummy.updateMatrix();
-        trunkInst.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(treeSpots[i].x, 4.3, treeSpots[i].z);
-        dummy.updateMatrix();
-        crownInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.scene.add(trunkInst, crownInst);
-    }
-
-    // 4. Bus Stop Shelters (Paradas de Colectivo Línea 60)
-    const shelterMat = new THREE.MeshStandardMaterial({ color: 0x2a3545, metalness: 0.5, roughness: 0.45 });
-    const busSignTex = this.tex.getSignTexture('PARADA 60', '#0b1c36', '#4dd2ff', '#4dd2ff');
-    const busSignMat = new THREE.MeshBasicMaterial({ map: busSignTex });
-    for (const s of busStopSpots) {
-      const g = new THREE.Group();
-      g.position.set(s.x, 0.28, s.z);
-      g.rotation.y = s.rotY;
-
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 1.5), shelterMat);
-      roof.position.set(0, 2.65, 0);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.4, 0.12), shelterMat);
-      back.position.set(0, 1.3, -0.65);
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.48), busSignMat);
-      sign.position.set(0, 2.85, 0.78);
-      g.add(roof, back, sign);
-      this.scene.add(g);
-    }
-
-    // 5. Iconic SUBTE Línea B Entrances along Av. Corrientes near Obelisco!
-    const subteSpots = [
-      { x: -24, z: 20, rotY: Math.PI },
-      { x: 24, z: -20, rotY: 0 },
-      { x: -92, z: 20, rotY: Math.PI },
-      { x: 92, z: -20, rotY: 0 }
-    ];
-    const railMat = new THREE.MeshStandardMaterial({ color: 0x20252c, metalness: 0.7, roughness: 0.4 });
-    const holeMat = new THREE.MeshBasicMaterial({ color: 0x05070b });
-    const subteTex = this.tex.getSignTexture('SUBTE  B', '#2b090c', '#ff4757', '#ffdd59');
-    const subteSignMat = new THREE.MeshBasicMaterial({ map: subteTex, color: new THREE.Color(1.3, 1.3, 1.3) });
-
-    for (const st of subteSpots) {
-      const g = new THREE.Group();
-      g.position.set(st.x, 0.28, st.z);
-      g.rotation.y = st.rotY;
-
-      // Dark stairwell opening + iron surround railings
-      const hole = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 4.4), holeMat);
-      hole.rotation.x = -Math.PI / 2;
-      hole.position.y = 0.04;
-      g.add(hole);
-
-      const railL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 4.5), railMat);
-      railL.position.set(-1.35, 0.55, 0);
-      const railR = railL.clone();
-      railR.position.x = 1.35;
-      const railBack = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.1, 0.12), railMat);
-      railBack.position.set(0, 0.55, -2.25);
-
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6), railMat);
-      post.position.set(1.35, 1.6, 2.15);
-      const sign = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 0.16), subteSignMat);
-      sign.position.set(0.55, 3.05, 2.15);
-
-      g.add(railL, railR, railBack, post, sign);
-      this.scene.add(g);
-    }
+    g.add(hole, railL, railR, railBack, post, sign);
+    parent.add(g);
   }
 
   _buildSlantedRain() {
@@ -1147,16 +1069,19 @@ export class CityBuilder {
 
     this.rainLines = new THREE.LineSegments(geo, this.rainMat);
     this.rainPositions = geo.attributes.position;
-    this.scene.add(this.rainLines);
+    this.exteriorRoot.add(this.rainLines);
   }
 
   update(dt, focusX, focusZ, weatherRainStrength = 0.8) {
+    // 1. Live 4x4 Zone Chunk Streaming (1 chunk/frame max + distant chunk disposal!)
+    this._updateZoneStreaming(focusX, focusZ);
+
     if (this.waterPBR) {
       this.waterPBR.map.offset.y += dt * 0.035;
       this.waterPBR.normalMap.offset.y += dt * 0.055;
     }
 
-    // Cycle central avenue traffic signals every 8 seconds
+    // 2. Traffic signals cycle
     this.trafficLightTimer += dt;
     if (this.trafficLightTimer > 8.0) {
       this.trafficLightTimer = 0;
@@ -1169,9 +1094,9 @@ export class CityBuilder {
       }
     }
 
-    // Scale rain visibility by weather & graphic quality preset
+    // 3. Weather + Quality scaled slanted rain
     const effectiveRain = weatherRainStrength * this.qualityRainRatio;
-    if (this.rainLines && this.rainPositions) {
+    if (this.rainLines && this.rainPositions && this.exteriorRoot.visible) {
       this.rainLines.visible = effectiveRain > 0.04;
       if (this.rainLines.visible) {
         this.rainMat.opacity = Math.min(0.32, effectiveRain * 0.34);

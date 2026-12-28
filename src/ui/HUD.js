@@ -140,6 +140,7 @@ export class HUD {
     this.elArmorFill = this.wrapper.querySelector('#hud-armor-fill');
     this.elArmorVal = this.wrapper.querySelector('#hud-armor-val');
     this.elWeaponName = this.wrapper.querySelector('#hud-weapon-name');
+    this.elWeaponAmmo = this.wrapper.querySelector('.hud-weapon-ammo');
     this.elStars = Array.from(this.wrapper.querySelectorAll('.wanted-star'));
     this.elVehPanel = this.wrapper.querySelector('#hud-veh-panel');
     this.elVehName = this.wrapper.querySelector('#hud-veh-name');
@@ -251,6 +252,8 @@ export class HUD {
       police,
       missionManager,
       activities,
+      interiors,
+      streamingStats,
       vehicles,
       npcManager,
       nearbyVehicle,
@@ -258,7 +261,7 @@ export class HUD {
       muted
     } = state;
 
-    // Optional live FPS counter (updated twice per second)
+    // Optional live FPS + Zone Chunk Streaming telemetry
     this._fpsFrames++;
     this._fpsAccum += dt;
     if (this._fpsAccum >= 0.5) {
@@ -266,7 +269,8 @@ export class HUD {
       this._fpsFrames = 0;
       this._fpsAccum = 0;
       if (this.showFps) {
-        this._setTextIfChanged('fps', this.elFps, `${this._lastFps} FPS`);
+        const zInfo = streamingStats ? ` · ZONA ${streamingStats.zoneLabel} · CHUNKS ${streamingStats.loaded}/${streamingStats.total}` : '';
+        this._setTextIfChanged('fps', this.elFps, `${this._lastFps} FPS${zInfo}`);
       }
     }
 
@@ -300,7 +304,8 @@ export class HUD {
 
     this.elDamage.style.opacity = String(player.damageFlash * 0.85);
     this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
-    this.elCrosshair.classList.toggle('visible', !player.inVehicle && player.alive);
+    this._setTextIfChanged('wKeys', this.elWeaponAmmo, weapon.shotgunUnlocked ? '[1 / 2 / 3]' : '[1 / 2]');
+    this.elCrosshair.classList.toggle('visible', !player.inVehicle && player.alive && !interiors.isIndoors());
 
     if (this._cache.stars !== police.wantedStars) {
       this._cache.stars = police.wantedStars;
@@ -311,7 +316,10 @@ export class HUD {
       }
     }
 
-    this._setTextIfChanged('district', this.elDistrict, getDistrictName(player.x, player.z));
+    const districtLabel = interiors.isIndoors()
+      ? interiors.activeVenue.name
+      : getDistrictName(player.x, player.z);
+    this._setTextIfChanged('district', this.elDistrict, districtLabel);
     this._setTextIfChanged('atmo', this.elAtmo, `${atmosphereLabel}${muted ? ' · SILENCIADO' : ''}`);
 
     // Objective Card: prioritize active Taxi fare if in Taxi Mode, else Mission
@@ -360,9 +368,15 @@ export class HUD {
       this.elMissionDist.classList.remove('visible');
     }
 
-    // Vehicle panel, Garage Service prompt, or Enter Vehicle prompt
+    // Contextual Prompts: Indoor Shop/Property Menu > Outdoor Venue Door > Garage Service > Taxi > Enter Vehicle
+    const indoorPrompt = interiors.getIndoorPrompt(player);
+    const doorPrompt = interiors.getOutdoorDoorPrompt(player);
     const garagePrompt = activities.getGaragePromptText(player);
-    if (player.inVehicle) {
+    if (indoorPrompt) {
+      this.elVehPanel.classList.remove('visible');
+      this._setTextIfChanged('interact', this.elInteract, indoorPrompt);
+      this.elInteract.classList.add('visible');
+    } else if (player.inVehicle) {
       const v = player.inVehicle;
       this.elVehPanel.classList.add('visible');
       const vName = v.tuned ? `${v.spec.name} [TUNED]` : v.spec.name;
@@ -384,7 +398,10 @@ export class HUD {
       }
     } else {
       this.elVehPanel.classList.remove('visible');
-      if (nearbyVehicle) {
+      if (doorPrompt) {
+        this._setTextIfChanged('interact', this.elInteract, doorPrompt);
+        this.elInteract.classList.add('visible');
+      } else if (nearbyVehicle) {
         this._setTextIfChanged('interact', this.elInteract, `[F / E] SUBIR A ${nearbyVehicle.spec.name}`);
         this.elInteract.classList.add('visible');
       } else {
@@ -392,10 +409,12 @@ export class HUD {
       }
     }
 
-    this._renderMinimap(player, vehicles, npcManager, police, routes);
+    if (!interiors.isIndoors()) {
+      this._renderMinimap(player, vehicles, npcManager, police, routes, interiors.venues);
+    }
   }
 
-  _renderMinimap(player, vehicles, npcManager, police, routes) {
+  _renderMinimap(player, vehicles, npcManager, police, routes, venues = []) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -471,6 +490,24 @@ export class HUD {
         ctx.fillStyle = v.type === 'taxi' ? '#e5bd2e' : '#8592a6';
         ctx.fillRect(vx - 2, vy - 2, 4, 4);
       }
+    }
+
+    // Shops & Properties icons on Minimap ($, A, P, H)
+    ctx.font = 'bold 10px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < venues.length; i++) {
+      const vn = venues[i];
+      const vx = worldToMiniX(vn.doorX);
+      const vy = worldToMiniY(vn.doorZ);
+      if (vx < 6 || vx > w - 6 || vy < 6 || vy > h - 6) continue;
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(vx - 6, vy - 6, 12, 12);
+      ctx.strokeStyle = vn.owned ? vn.mapColor : '#5cd67d';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(vx - 6, vy - 6, 12, 12);
+      ctx.fillStyle = vn.owned ? vn.mapColor : '#5cd67d';
+      ctx.fillText(vn.mapIcon, vx, vy + 0.5);
     }
 
     // Hostiles

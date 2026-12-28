@@ -161,14 +161,14 @@ export class CollisionSystem {
   }
 
   /**
-   * Vehicle multi-circle collision (front + rear + center circles) along yaw axis.
-   * Ensures vehicles never clip corners or get wedged in walls.
+   * Vehicle multi-circle OBB approximation along yaw axis (scales sample count
+   * automatically for long vehicles like the 9m Colectivo Línea 60).
    */
   resolveVehicle(x, z, yaw, halfW, halfL) {
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
-    const circleRadius = halfW * 1.02;
-    const offset = Math.max(0.3, halfL - circleRadius * 0.72);
+    const circleRadius = halfW * 0.98;
+    const maxOffset = Math.max(0.25, halfL - circleRadius * 0.78);
 
     let rx = x;
     let rz = z;
@@ -176,9 +176,10 @@ export class CollisionSystem {
     let nx = 0;
     let nz = 0;
 
-    const offsets = [offset, -offset, 0];
-    for (let i = 0; i < offsets.length; i++) {
-      const o = offsets[i];
+    // 5 samples for buses/long trucks, 3 samples for standard cars
+    const sampleFracs = halfL > 3.2 ? [1, 0.5, 0, -0.5, -1] : [1, 0, -1];
+    for (let i = 0; i < sampleFracs.length; i++) {
+      const o = sampleFracs[i] * maxOffset;
       const cx = rx + sinY * o;
       const cz = rz + cosY * o;
       const res = this.resolveCircle(cx, cz, circleRadius);

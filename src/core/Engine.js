@@ -362,11 +362,15 @@ export class Engine {
     }
   }
 
-  updateCamera(dt, target, isDriving, input, collisions) {
+  updateCamera(dt, target, isDriving, input, collisions, isIndoors = false) {
     const mouseDelta = input.consumeMouseDelta();
     if (Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001) {
       this.camYaw -= mouseDelta.x * 0.0028;
-      this.camPitch = Math.max(0.08, Math.min(0.85, this.camPitch + mouseDelta.y * 0.0022));
+      const maxPitch = isIndoors ? 0.32 : 0.85;
+      this.camPitch = Math.max(0.08, Math.min(maxPitch, this.camPitch + mouseDelta.y * 0.0022));
+    }
+    if (isIndoors && this.camPitch > 0.32) {
+      this.camPitch += (0.24 - this.camPitch) * Math.min(1, dt * 8);
     }
 
     if (isDriving) {
@@ -401,9 +405,9 @@ export class Engine {
     }
 
     const isBus = isDriving && target.type === 'colectivo';
-    const dist = isBus ? 14.5 : isDriving ? 10.2 : 5.4;
-    const height = isBus ? 5.2 : isDriving ? 3.8 : 2.25;
-    const pivotY = isBus ? 2.1 : isDriving ? 1.5 : 1.65;
+    const dist = isIndoors ? 3.2 : isBus ? 14.5 : isDriving ? 10.2 : 5.4;
+    const height = isIndoors ? 1.05 : isBus ? 5.2 : isDriving ? 3.8 : 2.25;
+    const pivotY = isIndoors ? 1.5 : isBus ? 2.1 : isDriving ? 1.5 : 1.65;
 
     const pivotX = target.x;
     const pivotZ = target.z;
@@ -414,6 +418,14 @@ export class Engine {
     const idealZ = pivotZ + Math.cos(this.camYaw) * horizDist;
 
     this._desiredPos.set(idealX, idealY, idealZ);
+
+    // Clamp indoor camera cleanly inside the 3D room walls & ceiling (no wall/ceiling clipping!)
+    if (isIndoors) {
+      this._desiredPos.x = Math.max(895.3, Math.min(904.7, this._desiredPos.x));
+      this._desiredPos.y = Math.max(1.2, Math.min(3.35, this._desiredPos.y));
+      this._desiredPos.z = Math.max(896.1, Math.min(903.9, this._desiredPos.z));
+      this.scene.fog.density = 0.001;
+    }
 
     if (collisions) {
       this._rayDir.set(idealX - pivotX, idealY - pivotY, idealZ - pivotZ);
