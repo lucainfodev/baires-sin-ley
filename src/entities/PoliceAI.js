@@ -23,8 +23,10 @@ const COP_HEAD_GEO = new THREE.SphereGeometry(0.145, 14, 12);
 COP_HEAD_GEO.scale(0.88, 1.05, 0.94);
 const COP_CAP_TOP_GEO = new THREE.CylinderGeometry(0.165, 0.14, 0.09, 12);
 const COP_CAP_BRIM_GEO = new THREE.BoxGeometry(0.22, 0.025, 0.15);
-const COP_ARM_GEO = new THREE.CapsuleGeometry(0.062, 0.42, 6, 10);
-const COP_LEG_GEO = new THREE.CapsuleGeometry(0.078, 0.56, 6, 10);
+const COP_ARM_GEO = new THREE.CapsuleGeometry(0.06, 0.2, 5, 8);
+const COP_FOREARM_GEO = new THREE.CapsuleGeometry(0.052, 0.19, 5, 8);
+const COP_THIGH_GEO = new THREE.CapsuleGeometry(0.078, 0.23, 5, 8);
+const COP_CALF_GEO = new THREE.CapsuleGeometry(0.064, 0.24, 5, 8);
 const COP_SHOE_GEO = new THREE.CapsuleGeometry(0.056, 0.12, 5, 8);
 COP_SHOE_GEO.rotateX(Math.PI / 2);
 const COP_GUN_GEO = new THREE.BoxGeometry(0.055, 0.085, 0.3);
@@ -104,33 +106,51 @@ export class PoliceOfficer {
 
     const makeLeg = (ox) => {
       const p = new THREE.Group();
-      p.position.set(ox, 0.86, 0);
-      const leg = new THREE.Mesh(COP_LEG_GEO, COP_NAVY_MAT);
-      leg.position.y = -0.38;
+      p.position.set(ox, 0.88, 0);
+      const thigh = new THREE.Mesh(COP_THIGH_GEO, COP_NAVY_MAT);
+      thigh.position.y = -0.2;
+      const knee = new THREE.Group();
+      knee.position.y = -0.42;
+      const calf = new THREE.Mesh(COP_CALF_GEO, COP_NAVY_MAT);
+      calf.position.y = -0.2;
       const shoe = new THREE.Mesh(COP_SHOE_GEO, COP_BOOT_MAT);
-      shoe.position.set(0, -0.78, 0.05);
-      p.add(leg, shoe);
+      shoe.position.set(0, -0.42, 0.05);
+      knee.add(calf, shoe);
+      p.add(thigh, knee);
       this.bodyPivot.add(p);
-      return p;
+      return { hip: p, knee };
     };
-    this.leftLeg = makeLeg(-0.12);
-    this.rightLeg = makeLeg(0.12);
+    const lLeg = makeLeg(-0.12);
+    const rLeg = makeLeg(0.12);
+    this.leftLeg = lLeg.hip;
+    this.leftKnee = lLeg.knee;
+    this.rightLeg = rLeg.hip;
+    this.rightKnee = rLeg.knee;
 
     const makeArm = (ox) => {
       const p = new THREE.Group();
       p.position.set(ox, 1.42, 0);
-      const arm = new THREE.Mesh(COP_ARM_GEO, COP_NAVY_MAT);
-      arm.position.y = -0.26;
-      p.add(arm);
+      const upper = new THREE.Mesh(COP_ARM_GEO, COP_NAVY_MAT);
+      upper.position.y = -0.14;
+      const elbow = new THREE.Group();
+      elbow.position.y = -0.28;
+      const lower = new THREE.Mesh(COP_FOREARM_GEO, COP_NAVY_MAT);
+      lower.position.y = -0.13;
+      elbow.add(lower);
+      p.add(upper, elbow);
       this.bodyPivot.add(p);
-      return p;
+      return { sh: p, elbow };
     };
-    this.leftArm = makeArm(-0.29);
-    this.rightArm = makeArm(0.29);
+    const lArm = makeArm(-0.29);
+    const rArm = makeArm(0.29);
+    this.leftArm = lArm.sh;
+    this.leftForearm = lArm.elbow;
+    this.rightArm = rArm.sh;
+    this.rightForearm = rArm.elbow;
 
     this.gun = new THREE.Mesh(COP_GUN_GEO, COP_GUN_MAT);
-    this.gun.position.set(0, -0.54, 0.14);
-    this.rightArm.add(this.gun);
+    this.gun.position.set(0, -0.28, 0.14);
+    this.rightForearm.add(this.gun);
 
     this.marker = new THREE.Mesh(COP_MARKER_GEO, COP_MARKER_MAT);
     this.marker.position.y = 2.38;
@@ -227,14 +247,19 @@ export class PoliceOfficer {
       this.x = res.x;
       this.z = res.z;
 
-      this.walkCycle += dt * 10.5;
-      const swing = Math.sin(this.walkCycle) * 0.52;
+      this.walkCycle += dt * 11.0;
+      const swing = Math.sin(this.walkCycle) * 0.58;
       this.leftLeg.rotation.x = swing;
       this.rightLeg.rotation.x = -swing;
-      this.leftArm.rotation.x = -swing * 0.65;
+      this.leftKnee.rotation.x = Math.max(0.08, -swing * 1.15);
+      this.rightKnee.rotation.x = Math.max(0.08, swing * 1.15);
+      this.leftArm.rotation.x = -swing * 0.72;
+      this.leftForearm.rotation.x = -0.35;
     } else {
       this.leftLeg.rotation.x *= 0.82;
       this.rightLeg.rotation.x *= 0.82;
+      this.leftKnee.rotation.x *= 0.82;
+      this.rightKnee.rotation.x *= 0.82;
     }
 
     // Physical Tackle / Arrest Trigger when officer reaches player on foot (or trapped slow car)

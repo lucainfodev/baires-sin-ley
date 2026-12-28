@@ -49,6 +49,10 @@ export class Player {
     this.vehicleAnim = null;
     this.recoilKick = 0;
     this.reloadAnimTimer = 0;
+    this.reloadAnimDur = 1.0;
+    this.landingSquash = 0;
+    this.prevYaw = 0;
+    this.turnBank = 0;
 
     this.mesh = this._buildMesh();
     this.mesh.position.set(this.x, this.y, this.z);
@@ -57,27 +61,74 @@ export class Player {
 
   _makeFaceTexture() {
     const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
+    c.width = 256;
+    c.height = 256;
     const ctx = c.getContext('2d');
 
-    ctx.fillStyle = '#d1a380';
-    ctx.fillRect(0, 0, 128, 128);
-    ctx.fillStyle = 'rgba(42, 32, 26, 0.28)';
-    ctx.fillRect(14, 78, 100, 44);
-    ctx.fillStyle = '#1d1714';
-    ctx.fillRect(28, 42, 24, 5);
-    ctx.fillRect(76, 42, 24, 5);
-    ctx.fillStyle = '#f2f2f2';
-    ctx.fillRect(32, 51, 18, 8);
-    ctx.fillRect(78, 51, 18, 8);
-    ctx.fillStyle = '#1b1d22';
-    ctx.fillRect(38, 52, 8, 7);
-    ctx.fillRect(82, 52, 8, 7);
-    ctx.fillStyle = 'rgba(110, 72, 48, 0.35)';
-    ctx.fillRect(59, 54, 10, 24);
-    ctx.fillStyle = '#754b3a';
-    ctx.fillRect(46, 94, 36, 4);
+    // Warm realistic Porteño skin tone with subtle cheekbone & jaw gradient
+    const bg = ctx.createLinearGradient(0, 0, 0, 256);
+    bg.addColorStop(0, '#d8aa86');
+    bg.addColorStop(0.65, '#cfa07b');
+    bg.addColorStop(1, '#ba8b68');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Subtle cheekbone contour shading
+    ctx.fillStyle = 'rgba(130, 78, 52, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(66, 138, 28, 16, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(190, 138, 28, 16, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Realistic 5-o'clock Porteño stubble around jawline & chin
+    ctx.fillStyle = 'rgba(32, 24, 18, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(128, 198, 92, 54, 0, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 240; i++) {
+      const rx = 50 + ((i * 53) % 156);
+      const ry = 162 + ((i * 37) % 72);
+      ctx.fillStyle = 'rgba(24, 18, 14, 0.34)';
+      ctx.fillRect(rx, ry, 2, 2);
+    }
+
+    // Defined sculpted dark eyebrows
+    ctx.fillStyle = '#191310';
+    ctx.fillRect(54, 82, 48, 9);
+    ctx.fillRect(154, 82, 48, 9);
+
+    // Detailed eyes with sclera, dark iris, pupil & specular catchlight!
+    for (const ex of [78, 178]) {
+      ctx.fillStyle = 'rgba(55, 34, 24, 0.32)';
+      ctx.fillRect(ex - 20, 96, 40, 20);
+      ctx.fillStyle = '#f0eee8';
+      ctx.beginPath();
+      ctx.ellipse(ex, 106, 17, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2d2219';
+      ctx.beginPath();
+      ctx.arc(ex, 106, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0d0d10';
+      ctx.beginPath();
+      ctx.arc(ex, 106, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ex + 2, 102, 2.5, 2.5);
+    }
+
+    // Nose bridge shadow & nostrils
+    ctx.fillStyle = 'rgba(110, 68, 45, 0.28)';
+    ctx.fillRect(120, 106, 16, 44);
+    ctx.fillStyle = 'rgba(72, 42, 28, 0.5)';
+    ctx.fillRect(114, 150, 9, 5);
+    ctx.fillRect(133, 150, 9, 5);
+
+    // Natural upper & lower lips
+    ctx.fillStyle = '#825040';
+    ctx.fillRect(96, 184, 64, 6);
+    ctx.fillStyle = '#a46b58';
+    ctx.fillRect(102, 190, 52, 7);
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -178,7 +229,17 @@ export class Player {
     pocketR.position.x = 0.15;
     const holster = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.18, 0.12), beltMat);
     holster.position.set(0.24, -0.02, 0.02);
-    this.upperBody.add(zipL, zipR, lapelL, lapelR, pocketL, pocketR, holster);
+    const magPouch = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.11, 0.08), beltMat);
+    magPouch.position.set(-0.22, 0.03, 0.06);
+    // Bomber jacket elastic ribbed waist hem & subtle shoulder epaulette tabs
+    const waistRib = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.195, 0.065, 16), collarMat);
+    waistRib.scale.set(1.13, 1, 0.72);
+    waistRib.position.y = 0.08;
+    const epL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.028, 0.06), collarMat);
+    epL.position.set(-0.22, 0.64, -0.01);
+    const epR = epL.clone();
+    epR.position.x = 0.22;
+    this.upperBody.add(zipL, zipR, lapelL, lapelR, pocketL, pocketR, holster, magPouch, waistRib, epL, epR);
 
     // Raised anatomically curved jacket collar
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.165, 0.12, 14, 1, true, 0.4, Math.PI * 1.75), collarMat);
@@ -243,14 +304,17 @@ export class Player {
     this.leftForearm.position.y = -0.29;
     this.leftArm.add(this.leftForearm);
 
+    const lElbow = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), leatherMat);
     const lLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.19, 8, 12), leatherMat);
     lLower.position.y = -0.13;
-    const lWatch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.032, 10), metalMat);
-    lWatch.position.y = -0.23;
-    const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), skinMat);
+    const lCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.054, 0.045, 10), collarMat);
+    lCuff.position.y = -0.21;
+    const lWatch = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.03, 10), metalMat);
+    lWatch.position.y = -0.24;
+    const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 10), skinMat);
     lHand.scale.set(0.85, 1.15, 0.95);
-    lHand.position.y = -0.28;
-    this.leftForearm.add(lLower, lWatch, lHand);
+    lHand.position.y = -0.29;
+    this.leftForearm.add(lElbow, lLower, lCuff, lWatch, lHand);
 
     this.rightArm = new THREE.Group();
     this.rightArm.position.set(0.31, 0.55, 0);
@@ -265,12 +329,15 @@ export class Player {
     this.rightForearm.position.y = -0.29;
     this.rightArm.add(this.rightForearm);
 
+    const rElbow = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), leatherMat);
     const rLower = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.19, 8, 12), leatherMat);
     rLower.position.y = -0.13;
-    const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), skinMat);
+    const rCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.054, 0.045, 10), collarMat);
+    rCuff.position.y = -0.21;
+    const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 10), skinMat);
     rHand.scale.set(0.85, 1.15, 0.95);
-    rHand.position.y = -0.28;
-    this.rightForearm.add(rLower, rHand);
+    rHand.position.y = -0.29;
+    this.rightForearm.add(rElbow, rLower, rCuff, rHand);
 
     // 9mm Pistol
     this.pistolMesh = new THREE.Group();
@@ -379,10 +446,11 @@ export class Player {
       knee.position.y = -0.43;
       hip.add(knee);
 
+      const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), jeansMat);
       const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.26, 8, 12), jeansMat);
       calf.position.y = -0.2;
       calf.castShadow = true;
-      knee.add(calf);
+      knee.add(kneeCap, calf);
 
       const bootAnkle = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.1, 10), bootMat);
       bootAnkle.position.set(0, -0.39, 0.01);
@@ -819,7 +887,7 @@ export class Player {
     if (onVehicleHit) onVehicleHit(vehicle, impactSpeed);
   }
 
-  update(dt, input, camYaw, collisions, vehicles, onVehicleHit = null) {
+  update(dt, input, camYaw, collisions, vehicles, onVehicleHit = null, camPitch = 0) {
     this.idleTime += dt;
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 3.5);
     if (this.aimTimer > 0) this.aimTimer = Math.max(0, this.aimTimer - dt);
@@ -827,6 +895,7 @@ export class Player {
     if (this.hitVehicleCooldown > 0) this.hitVehicleCooldown = Math.max(0, this.hitVehicleCooldown - dt);
     if (this.recoilKick > 0) this.recoilKick = Math.max(0, this.recoilKick - dt * 7.5);
     if (this.reloadAnimTimer > 0) this.reloadAnimTimer = Math.max(0, this.reloadAnimTimer - dt);
+    if (this.landingSquash > 0) this.landingSquash = Math.max(0, this.landingSquash - dt * 5.2);
 
     if (!this.alive) return;
 
@@ -967,7 +1036,11 @@ export class Player {
     this.y += this.vy * dt;
 
     const floorY = 0.28;
+    const wasAirborne = !this.grounded;
     if (this.y <= floorY) {
+      if (wasAirborne && this.vy < -3.5) {
+        this.landingSquash = 1.0; // Smooth knee shock-absorption landing!
+      }
       this.y = floorY;
       this.vy = 0;
       this.grounded = true;
@@ -1042,99 +1115,143 @@ export class Player {
       }
     }
 
-    // ==================== PROCEDURAL BODY & LIMB ANIMATION ====================
+    // ==================== NATURAL HUMAN KINEMATICS & FLUID ANIMATION ====================
     const lerpRate = Math.min(1, dt * 15);
     const speedMag = Math.hypot(this.vx, this.vz);
 
+    // Compute smooth human turn-banking angle when curving while running!
+    let yawDelta = this.yaw - this.prevYaw;
+    while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+    while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+    this.prevYaw = this.yaw;
+    const targetBank = this.grounded && speedMag > 3.5
+      ? Math.max(-0.16, Math.min(0.16, -(yawDelta / Math.max(0.008, dt)) * 0.032))
+      : 0;
+    this.turnBank += (targetBank - this.turnBank) * Math.min(1, dt * 9);
+
+    // Clamp vertical aim pitch for head & aiming arms (negative camPitch = looking UP -> tilt arms/head UP!)
+    const aimPitch = Math.max(-0.72, Math.min(0.58, camPitch));
+
     if (this.knockdownTimer > 0) {
-      // Knockback stumble / tumble tilt backward & recover smoothly
       const t = this.knockdownTimer / 0.78;
       this.bodyPivot.rotation.x = -Math.sin(t * Math.PI) * 1.15;
+      this.bodyPivot.rotation.z *= 0.85;
+      this.upperBody.rotation.y *= 0.85;
       this.leftArm.rotation.x = -1.2;
       this.rightArm.rotation.x = -1.2;
       this.leftLeg.rotation.x = 0.55;
       this.rightLeg.rotation.x = -0.35;
     } else if (this.dodgeTimer > 0) {
-      // Dynamic forward combat roll / dive
       const progress = 1 - this.dodgeTimer / 0.36;
       this.bodyPivot.rotation.x = progress * Math.PI * 2;
+      this.bodyPivot.rotation.z *= 0.8;
+      this.upperBody.rotation.y *= 0.8;
       this.leftLeg.rotation.x = 0.7;
       this.rightLeg.rotation.x = 0.7;
       this.leftKnee.rotation.x = 1.1;
       this.rightKnee.rotation.x = 1.1;
     } else {
       this.bodyPivot.rotation.x *= Math.exp(-16 * dt);
-      const targetPivotY = this.isCrouching ? -0.26 : 0;
+      this.bodyPivot.rotation.z = this.turnBank;
+
+      const squashDip = this.landingSquash * 0.15;
+      const targetPivotY = (this.isCrouching ? -0.26 : 0) - squashDip;
       this.bodyPivot.position.y += (targetPivotY - this.bodyPivot.position.y) * lerpRate;
       const recoil = this.recoilKick * 0.34;
       const aimingNow = this.isAiming || this.aimTimer > 0;
 
+      // Head tracks aim pitch when aiming, or looks naturally around in idle!
+      const targetHeadPitch = aimingNow ? aimPitch * 0.72 : Math.sin(this.idleTime * 1.2) * 0.03;
+      const targetHeadYaw = aimingNow ? 0 : !this.isMoving ? Math.sin(this.idleTime * 0.65) * 0.22 : -this.turnBank * 1.4;
+      this.headGroup.rotation.x += (targetHeadPitch - this.headGroup.rotation.x) * lerpRate;
+      this.headGroup.rotation.y += (targetHeadYaw - this.headGroup.rotation.y) * lerpRate;
+
+      // Two-phase procedural magazine reload gesture!
+      const applyReloadArms = () => {
+        const phase = Math.sin(this.reloadAnimTimer * 5.2);
+        this.rightArm.rotation.x += (-1.02 - this.rightArm.rotation.x) * lerpRate;
+        this.rightForearm.rotation.x += (-0.42 - this.rightForearm.rotation.x) * lerpRate;
+        this.leftArm.rotation.x += ((-0.85 + phase * 0.45) - this.leftArm.rotation.x) * lerpRate;
+        this.leftForearm.rotation.x += ((-0.72 - phase * 0.35) - this.leftForearm.rotation.x) * lerpRate;
+      };
+
+      const applyAimArms = () => {
+        // Arms & weapon truly elevate/depress with vertical mouse pitch!
+        this.rightArm.rotation.x += (-1.48 + aimPitch - recoil - this.rightArm.rotation.x) * lerpRate;
+        this.rightForearm.rotation.x += (-0.06 - this.rightForearm.rotation.x) * lerpRate;
+        this.leftArm.rotation.x += (-1.14 + aimPitch * 0.85 - this.leftArm.rotation.x) * lerpRate;
+        this.leftForearm.rotation.x += (-0.54 - this.leftForearm.rotation.x) * lerpRate;
+      };
+
       if (!this.grounded) {
+        this.upperBody.rotation.y += (0 - this.upperBody.rotation.y) * lerpRate;
         this.leftLeg.rotation.x += (-0.42 - this.leftLeg.rotation.x) * lerpRate;
         this.rightLeg.rotation.x += (0.28 - this.rightLeg.rotation.x) * lerpRate;
         this.leftKnee.rotation.x += (0.72 - this.leftKnee.rotation.x) * lerpRate;
         this.rightKnee.rotation.x += (0.45 - this.rightKnee.rotation.x) * lerpRate;
         this.leftArm.rotation.x += (-0.55 - this.leftArm.rotation.x) * lerpRate;
-        this.rightArm.rotation.x += ((aimingNow ? -1.42 : -0.55) - this.rightArm.rotation.x) * lerpRate;
+        this.rightArm.rotation.x += ((aimingNow ? -1.42 + aimPitch : -0.55) - this.rightArm.rotation.x) * lerpRate;
       } else if (this.isMoving) {
         const strideFreq = 7.2 + speedMag * 0.62;
         this.walkCycle += dt * strideFreq;
         const s = Math.sin(this.walkCycle);
-        const amp = Math.min(0.76, 0.25 + speedMag * 0.046);
-        const crouchBend = this.isCrouching ? 0.45 : 0;
+        const c = Math.cos(this.walkCycle);
+        const amp = Math.min(0.82, 0.26 + speedMag * 0.048);
+        const crouchBend = (this.isCrouching ? 0.45 : 0) + this.landingSquash * 0.35;
+
+        // Lateral strafe leg splay when walking sideways in ADS!
+        const strafeDot = this.isAiming ? (this.vx * Math.cos(this.yaw) - this.vz * Math.sin(this.yaw)) / Math.max(1, speedMag) : 0;
+        const strafeRoll = Math.abs(strafeDot) > 0.45 ? s * 0.16 * Math.sign(strafeDot) : 0;
+        this.leftLeg.rotation.z += (strafeRoll - this.leftLeg.rotation.z) * lerpRate;
+        this.rightLeg.rotation.z += (-strafeRoll - this.rightLeg.rotation.z) * lerpRate;
 
         this.leftLeg.rotation.x = s * amp - crouchBend * 0.6;
         this.rightLeg.rotation.x = -s * amp - crouchBend * 0.6;
-        this.leftKnee.rotation.x = Math.max(crouchBend, -s * amp * 1.15 + crouchBend);
-        this.rightKnee.rotation.x = Math.max(crouchBend, s * amp * 1.15 + crouchBend);
+        this.leftKnee.rotation.x = Math.max(crouchBend, (-s * amp + Math.max(0, c) * 0.28) * 1.12 + crouchBend);
+        this.rightKnee.rotation.x = Math.max(crouchBend, (s * amp + Math.max(0, -c) * 0.28) * 1.12 + crouchBend);
 
-        const targetLean = this.isCrouching ? 0.22 : this.isSprinting ? 0.18 : 0.06;
+        // Natural human shoulder/torso counter-rotation & subtle hip bob!
+        const targetTwist = aimingNow ? 0.14 : -s * amp * 0.24;
+        this.upperBody.rotation.y += (targetTwist - this.upperBody.rotation.y) * lerpRate;
+        const targetLean = this.isCrouching ? 0.24 : this.isSprinting ? 0.2 : 0.07;
         this.upperBody.rotation.x += (targetLean - this.upperBody.rotation.x) * lerpRate;
-        this.upperBody.position.y = 0.94 + Math.abs(Math.cos(this.walkCycle)) * (this.isSprinting ? 0.055 : 0.025);
+        this.upperBody.position.y = 0.94 + Math.abs(c) * (this.isSprinting ? 0.06 : 0.028);
 
         if (this.reloadAnimTimer > 0) {
-          this.rightArm.rotation.x += (-0.95 - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.55 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-1.05 - this.leftArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.85 - this.leftForearm.rotation.x) * lerpRate;
+          applyReloadArms();
         } else if (aimingNow) {
-          this.rightArm.rotation.x += (-1.45 - recoil - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.08 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-1.12 - this.leftArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.52 - this.leftForearm.rotation.x) * lerpRate;
+          applyAimArms();
         } else {
-          this.leftArm.rotation.x = -s * amp * 0.85;
-          this.rightArm.rotation.x = s * amp * 0.85;
-          this.leftForearm.rotation.x = -0.28 - Math.max(0, s * 0.45);
-          this.rightForearm.rotation.x = -0.28 - Math.max(0, -s * 0.45);
+          this.leftArm.rotation.x = -s * amp * 0.88;
+          this.rightArm.rotation.x = s * amp * 0.88;
+          this.leftForearm.rotation.x = -0.26 - Math.max(0, s * 0.52);
+          this.rightForearm.rotation.x = -0.26 - Math.max(0, -s * 0.52);
         }
       } else {
-        const breath = Math.sin(this.idleTime * 2.4) * 0.015;
+        const breath = Math.sin(this.idleTime * 2.2) * 0.016;
+        const weightSway = Math.sin(this.idleTime * 1.1) * 0.024;
         this.upperBody.position.y = 0.94 + breath;
-        this.upperBody.rotation.x += ((this.isCrouching ? 0.2 : 0) - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.rotation.x += ((this.isCrouching ? 0.22 : 0.02) - this.upperBody.rotation.x) * lerpRate;
+        this.upperBody.rotation.y += ((aimingNow ? 0.18 : weightSway * 2.2) - this.upperBody.rotation.y) * lerpRate;
 
-        const targetHip = this.isCrouching ? -0.45 : 0;
-        const targetKnee = this.isCrouching ? 0.92 : 0;
+        const targetHip = (this.isCrouching ? -0.45 : 0) - this.landingSquash * 0.32;
+        const targetKnee = (this.isCrouching ? 0.92 : 0.05) + this.landingSquash * 0.65;
         this.leftLeg.rotation.x += (targetHip - this.leftLeg.rotation.x) * lerpRate;
         this.rightLeg.rotation.x += (targetHip - this.rightLeg.rotation.x) * lerpRate;
+        this.leftLeg.rotation.z *= 0.85;
+        this.rightLeg.rotation.z *= 0.85;
         this.leftKnee.rotation.x += (targetKnee - this.leftKnee.rotation.x) * lerpRate;
         this.rightKnee.rotation.x += (targetKnee - this.rightKnee.rotation.x) * lerpRate;
 
         if (this.reloadAnimTimer > 0) {
-          this.rightArm.rotation.x += (-0.95 - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.55 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-1.05 - this.leftArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.85 - this.leftForearm.rotation.x) * lerpRate;
+          applyReloadArms();
         } else if (aimingNow) {
-          this.rightArm.rotation.x += (-1.48 - recoil - this.rightArm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.06 - this.rightForearm.rotation.x) * lerpRate;
-          this.leftArm.rotation.x += (-1.14 - this.leftArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.55 - this.leftForearm.rotation.x) * lerpRate;
+          applyAimArms();
         } else {
-          this.leftArm.rotation.x += (0.04 - this.leftArm.rotation.x) * lerpRate;
-          this.rightArm.rotation.x += (0.04 - this.rightArm.rotation.x) * lerpRate;
-          this.leftForearm.rotation.x += (-0.16 - this.leftForearm.rotation.x) * lerpRate;
-          this.rightForearm.rotation.x += (-0.16 - this.rightForearm.rotation.x) * lerpRate;
+          this.leftArm.rotation.x += ((0.04 + breath * 1.4) - this.leftArm.rotation.x) * lerpRate;
+          this.rightArm.rotation.x += ((0.04 - breath * 1.4) - this.rightArm.rotation.x) * lerpRate;
+          this.leftForearm.rotation.x += (-0.18 - this.leftForearm.rotation.x) * lerpRate;
+          this.rightForearm.rotation.x += (-0.18 - this.rightForearm.rotation.x) * lerpRate;
         }
       }
     }

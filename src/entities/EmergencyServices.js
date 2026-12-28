@@ -71,14 +71,23 @@ class EmergencyResponder {
     const makeLeg = (ox) => {
       const p = new THREE.Group();
       p.position.set(ox, 0.86, 0);
-      const l = new THREE.Mesh(RESPONDER_LEG_GEO, pantsMat);
-      l.position.y = -0.36;
-      p.add(l);
+      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.076, 0.22, 5, 8), pantsMat);
+      upper.position.y = -0.19;
+      const knee = new THREE.Group();
+      knee.position.y = -0.4;
+      const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.22, 5, 8), pantsMat);
+      lower.position.y = -0.2;
+      knee.add(lower);
+      p.add(upper, knee);
       this.bodyPivot.add(p);
-      return p;
+      return { hip: p, knee };
     };
-    this.leftLeg = makeLeg(-0.12);
-    this.rightLeg = makeLeg(0.12);
+    const lLeg = makeLeg(-0.12);
+    const rLeg = makeLeg(0.12);
+    this.leftLeg = lLeg.hip;
+    this.leftKnee = lLeg.knee;
+    this.rightLeg = rLeg.hip;
+    this.rightKnee = rLeg.knee;
 
     const makeArm = (ox) => {
       const p = new THREE.Group();
@@ -117,10 +126,12 @@ class EmergencyResponder {
 
     this.bodyPivot.position.y *= 0.8;
     this.bodyPivot.rotation.x *= 0.8;
-    this.walkCycle += dt * 10;
-    const sw = Math.sin(this.walkCycle) * 0.48;
+    this.walkCycle += dt * 10.5;
+    const sw = Math.sin(this.walkCycle) * 0.52;
     this.leftLeg.rotation.x = sw;
     this.rightLeg.rotation.x = -sw;
+    this.leftKnee.rotation.x = Math.max(0.08, -sw * 1.12);
+    this.rightKnee.rotation.x = Math.max(0.08, sw * 1.12);
     this.leftArm.rotation.x = -sw * 0.7;
     this.rightArm.rotation.x = sw * 0.7;
 

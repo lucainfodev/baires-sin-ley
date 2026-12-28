@@ -409,7 +409,7 @@ class Game {
     const input = this.input;
 
     // Free 3rd-person indoor movement (no outdoor vehicles or police)
-    player.update(dt, input, this.engine.camYaw, null, []);
+    player.update(dt, input, this.engine.camYaw, null, [], null, this.engine.camPitch);
     this.interiors.update(dt, player, input, {
       isShotgunUnlocked: () => this.weapons.shotgunUnlocked,
       onUnlockShotgun: () => this.weapons.unlockShotgun(player),
@@ -446,7 +446,7 @@ class Game {
 
     // Walk freely on platform (when not riding the train)
     if (!this.subway.ridingTrain) {
-      player.update(dt, input, this.engine.camYaw, null, []);
+      player.update(dt, input, this.engine.camYaw, null, [], null, this.engine.camPitch);
     }
     this.subway.update(dt, player, input);
 
@@ -700,7 +700,7 @@ class Game {
       player.update(dt, input, this.engine.camYaw, this.collisions, this.vehicles, (_veh, impactSpeed) => {
         this.audio.playImpact(impactSpeed);
         this.engine.addScreenShake(Math.min(0.95, 0.35 + impactSpeed * 0.03), 0.32);
-      });
+      }, this.engine.camPitch);
     }
 
     this.city.updateBreakableProps(dt, this.vehicles, player, (prop, veh, spd) => {
