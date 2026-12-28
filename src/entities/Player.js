@@ -987,32 +987,28 @@ export class Player {
       }
     }
 
-    // Oriented Box Collision against Vehicles + Real Moving-Car Knockback!
+    // Oriented Box Collision against ALL Vehicles (including Exploded Burnt Wrecks!) + Moving-Car Knockback!
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
-      if (v.exploded) continue;
 
-      // Quick broadphase check
       const dx = this.x - v.x;
       const dz = this.z - v.z;
       const maxReach = v.halfL + this.radius + 1.0;
       if (dx * dx + dz * dz > maxReach * maxReach) continue;
 
-      // Transform player position into vehicle's local oriented space
       const sinY = Math.sin(v.yaw);
       const cosY = Math.cos(v.yaw);
-      const localZ = dx * sinY + dz * cosY; // along vehicle length
-      const localX = dx * cosY - dz * sinY; // across vehicle width
+      const localZ = dx * sinY + dz * cosY;
+      const localX = dx * cosY - dz * sinY;
 
       const boundX = v.halfW + this.radius;
       const boundZ = v.halfL + this.radius;
 
       if (Math.abs(localX) < boundX && Math.abs(localZ) < boundZ) {
-        const carSpeed = Math.hypot(v.vx, v.vz);
+        const carSpeed = v.exploded ? 0 : Math.hypot(v.vx, v.vz);
 
         // Moving car hit! Trigger realistic knockback & tumble instead of sticking to car!
-        if (carSpeed > 4.6 && this.hitVehicleCooldown <= 0 && this.dodgeTimer <= 0) {
-          // Push outside footprint first so player isn't embedded
+        if (!v.exploded && carSpeed > 4.6 && this.hitVehicleCooldown <= 0 && this.dodgeTimer <= 0) {
           const penX = boundX - Math.abs(localX);
           const penZ = boundZ - Math.abs(localZ);
           if (penX < penZ) {
@@ -1026,7 +1022,7 @@ export class Player {
           }
           this._applyVehicleKnockback(v, carSpeed, onVehicleHit);
         } else {
-          // Clean oriented pushout against parked or slow vehicles
+          // Solid oriented pushout against parked cars AND burnt exploded wrecks!
           const penX = boundX - Math.abs(localX);
           const penZ = boundZ - Math.abs(localZ);
           if (penX < penZ) {
@@ -1037,6 +1033,10 @@ export class Player {
             const sign = localZ >= 0 ? 1 : -1;
             this.x += sinY * penZ * sign;
             this.z += cosY * penZ * sign;
+          }
+          // Subtle burn damage if player presses directly into blazing flames on a burning wreck
+          if (v.exploded && v.postExplodeFireTimer > 1.0) {
+            this.takeDamage(10 * dt);
           }
         }
       }

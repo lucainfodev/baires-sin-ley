@@ -247,7 +247,16 @@ export class CityBuilder {
       spireGeo: new THREE.CylinderGeometry(0.06, 0.16, 7.5, 6),
       beaconGeo: new THREE.SphereGeometry(0.22, 6, 6),
       fencePostGeo: new THREE.CylinderGeometry(0.09, 0.11, 1.35, 6),
+      hydrantGeo: new THREE.CylinderGeometry(0.18, 0.22, 0.82, 8),
+      phoneBoothGeo: new THREE.BoxGeometry(1.05, 2.35, 1.05),
+      umbrellaPoleGeo: new THREE.CylinderGeometry(0.04, 0.05, 2.3, 6),
+      umbrellaTopGeo: new THREE.ConeGeometry(1.35, 0.48, 8),
+      cafeTableGeo: new THREE.CylinderGeometry(0.55, 0.55, 0.08, 10),
 
+      hydrantMat: new THREE.MeshStandardMaterial({ color: 0xb82222, roughness: 0.45, metalness: 0.35 }),
+      phoneMat: new THREE.MeshStandardMaterial({ color: 0x1d4f8c, roughness: 0.38, metalness: 0.4 }),
+      umbrellaMat: new THREE.MeshStandardMaterial({ color: 0xb82828, roughness: 0.78 }),
+      tableMat: new THREE.MeshStandardMaterial({ color: 0xdcd6c8, roughness: 0.72 }),
       ironRailMat: new THREE.MeshStandardMaterial({ color: 0x16191f, metalness: 0.72, roughness: 0.4 }),
       acMat: new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.68, metalness: 0.2 }),
       beaconMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.3, 0.3) }),
@@ -906,6 +915,9 @@ export class CityBuilder {
     const tankT = [];
     const newsSpots = [];
     const binSpots = [];
+    const hydrantSpots = [];
+    const phoneSpots = [];
+    const cafeSpots = [];
     const treeSpots = [];
     const jacarandaSpots = [];
     const eucSpots = [];
@@ -1286,13 +1298,20 @@ export class CityBuilder {
         // Urban furniture (urban & residential blocks only, not countryside)
         if (type !== 'park' && type !== 'garage' && type !== 'callejon' && type !== 'campo' && type !== 'estancia' && gx >= 2 && gx <= 8 && gz >= 2 && gz <= 8) {
           binSpots.push({ x: b.minX + 1.6, z: b.minZ + 1.6 });
+          hydrantSpots.push({ x: b.maxX - 1.5, z: b.minZ + 1.8 });
           if ((gx * 3 + gz) % 3 === 0) newsSpots.push({ x: b.minX + 2.2, z: b.maxZ - 3.6 });
+          if ((gx + gz) % 2 === 0) phoneSpots.push({ x: b.maxX - 2.0, z: b.maxZ - 2.4 });
+          if ((type === 'centro' || type === 'barrio') && (gx * 2 + gz) % 3 === 1) {
+            cafeSpots.push({ x: b.minX + 2.6, z: b.cz + 4.5 });
+            cafeSpots.push({ x: b.minX + 2.6, z: b.cz + 8.0 });
+          }
           if (gx === 5 || gx === 6 || gz === 5 || gz === 6) {
             treeSpots.push({ x: b.minX + 2.0, z: b.cz - 10 });
             treeSpots.push({ x: b.maxX - 2.0, z: b.cz + 10 });
           }
           if (gx === 6 && (gz === 3 || gz === 5 || gz === 7)) {
-            this._addBusStop(group, b.minX + 1.4, b.cz, -Math.PI / 2, disposableGeos);
+            const busStopGrp = this._addBusStop(group, b.minX + 1.4, b.cz, -Math.PI / 2, disposableGeos);
+            registerBreakable(busStopGrp, b.minX + 1.4, b.cz, 1.35, 13.0, 'signal');
           }
         }
 
@@ -1321,18 +1340,7 @@ export class CityBuilder {
       }
     }
 
-    // SUBTE Línea B entrances inside central zones (zx=2..3, zz=2..3)
-    const subteDefs = [
-      { zx: 2, zz: 3, x: -24, z: 20, rotY: Math.PI },
-      { zx: 3, zz: 2, x: 24, z: -20, rotY: 0 },
-      { zx: 2, zz: 3, x: -92, z: 20, rotY: Math.PI },
-      { zx: 3, zz: 2, x: 92, z: -20, rotY: 0 }
-    ];
-    for (const st of subteDefs) {
-      if (st.zx === zx && st.zz === zz) {
-        this._addSubteEntrance(group, st.x, st.z, st.rotY, disposableGeos);
-      }
-    }
+    // Functional Subte Línea B entrances are now managed by SubwaySystem (with real underground stairs & train!)
 
     // Flush InstancedMeshes
     const dummy = new THREE.Object3D();
@@ -1373,13 +1381,65 @@ export class CityBuilder {
       group.add(pg);
       registerBreakable(pg, s.x, s.z, 0.3, 2.4, 'fence');
     }
-    if (haySpots.length) {
-      buildInst(haySpots.map((s, i) => ({ x: s.x, y: 0.94, z: s.z, rx: Math.PI / 2, ry: i * 0.7 })), sh.hayBaleGeo, sh.hayMat);
+    // Destructible Countryside Hay Bales (roll & scatter when hit!)
+    for (let i = 0; i < haySpots.length; i++) {
+      const s = haySpots[i];
+      const hg = new THREE.Group();
+      hg.position.set(s.x, 0.04, s.z);
+      const bale = new THREE.Mesh(sh.hayBaleGeo, sh.hayMat);
+      bale.position.y = 0.9;
+      bale.rotation.set(Math.PI / 2, i * 0.7, 0);
+      hg.add(bale);
+      group.add(hg);
+      registerBreakable(hg, s.x, s.z, 0.92, 2.4, 'bin');
     }
-    if (newsSpots.length) {
-      buildInst(newsSpots.map((s) => ({ x: s.x, y: 1.43, z: s.z })), sh.newsBodyGeo, sh.newsGreenMat);
-      buildInst(newsSpots.map((s) => ({ x: s.x, y: 2.65, z: s.z })), sh.newsRoofGeo, sh.newsGreenMat);
-      buildInst(newsSpots.map((s) => ({ x: s.x, y: 1.25, z: s.z + 0.82 })), sh.newsRackGeo, sh.newsRackMat);
+
+    // Solid Porteño Newsstands (Puestos de Diarios) with real collisions!
+    for (const s of newsSpots) {
+      const ng = new THREE.Group();
+      ng.position.set(s.x, 0.28, s.z);
+      const body = new THREE.Mesh(sh.newsBodyGeo, sh.newsGreenMat);
+      body.position.y = 1.15;
+      const roof = new THREE.Mesh(sh.newsRoofGeo, sh.newsGreenMat);
+      roof.position.y = 2.37;
+      const rack = new THREE.Mesh(sh.newsRackGeo, sh.newsRackMat);
+      rack.position.set(0, 0.97, 0.82);
+      ng.add(body, roof, rack);
+      group.add(ng);
+      registerBreakable(ng, s.x, s.z, 1.35, 999, 'solid');
+    }
+
+    // Destructible Red Fire Hydrants, Classic Blue Phone Booths & Porteño Café Tables with Umbrellas!
+    for (const s of hydrantSpots) {
+      const hg = new THREE.Group();
+      hg.position.set(s.x, 0.28, s.z);
+      const hyd = new THREE.Mesh(sh.hydrantGeo, sh.hydrantMat);
+      hyd.position.y = 0.41;
+      hg.add(hyd);
+      group.add(hg);
+      registerBreakable(hg, s.x, s.z, 0.34, 2.6, 'bin');
+    }
+    for (const s of phoneSpots) {
+      const pg = new THREE.Group();
+      pg.position.set(s.x, 0.28, s.z);
+      const booth = new THREE.Mesh(sh.phoneBoothGeo, sh.phoneMat);
+      booth.position.y = 1.18;
+      pg.add(booth);
+      group.add(pg);
+      registerBreakable(pg, s.x, s.z, 0.62, 5.2, 'lamp');
+    }
+    for (const s of cafeSpots) {
+      const cg = new THREE.Group();
+      cg.position.set(s.x, 0.28, s.z);
+      const pole = new THREE.Mesh(sh.umbrellaPoleGeo, sh.poleMat);
+      pole.position.y = 1.15;
+      const top = new THREE.Mesh(sh.umbrellaTopGeo, sh.umbrellaMat);
+      top.position.y = 2.3;
+      const tbl = new THREE.Mesh(sh.cafeTableGeo, sh.tableMat);
+      tbl.position.y = 0.78;
+      cg.add(pole, top, tbl);
+      group.add(cg);
+      registerBreakable(cg, s.x, s.z, 0.58, 1.8, 'bin');
     }
 
     // Destructible Trash Bins (fly & spin across the street when hit!)
@@ -1511,6 +1571,7 @@ export class CityBuilder {
     sign.position.set(0, 2.85, 0.78);
     g.add(roof, back, sign);
     parent.add(g);
+    return g;
   }
 
   _addSubteEntrance(parent, x, z, rotY, disposableGeos) {

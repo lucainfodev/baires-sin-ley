@@ -1,4 +1,5 @@
 import { getDistrictName } from '../world/CityBuilder.js';
+import { SUBWAY_STATIONS } from '../world/SubwaySystem.js';
 import { StreetGPS } from '../gameplay/StreetGPS.js';
 
 /**
@@ -279,6 +280,7 @@ export class HUD {
       missionManager,
       activities,
       interiors,
+      subway,
       streamingStats,
       vehicles,
       npcManager,
@@ -335,7 +337,8 @@ export class HUD {
       : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [1-5]`;
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
 
-    const showReticle = !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !police.arrestSequence;
+    const isUnderground = !!(subway && subway.isUnderground);
+    const showReticle = !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !isUnderground && !police.arrestSequence;
     this.elCrosshair.classList.toggle('visible', showReticle);
     if (showReticle) {
       const wId = weapon.current.id;
@@ -387,9 +390,11 @@ export class HUD {
       }
     }
 
-    const districtLabel = interiors.isIndoors()
-      ? interiors.activeVenue.name
-      : getDistrictName(player.x, player.z);
+    const districtLabel = isUnderground
+      ? `SUBTE LÍNEA B · ${subway.activeStation ? subway.activeStation.name : 'EN TÚNEL'}`
+      : interiors.isIndoors()
+        ? interiors.activeVenue.name
+        : getDistrictName(player.x, player.z);
     this._setTextIfChanged('district', this.elDistrict, districtLabel);
     this._setTextIfChanged('atmo', this.elAtmo, `${atmosphereLabel}${muted ? ' · SILENCIADO' : ''}`);
 
@@ -439,11 +444,17 @@ export class HUD {
       this.elMissionDist.classList.remove('visible');
     }
 
-    // Contextual Prompts: Indoor Shop/Property Menu > Outdoor Venue Door > Garage Service > Taxi > Enter Vehicle
+    // Contextual Prompts: Subte Underground > Indoor Shop > Burning Vehicle > Garage > Taxi > Subte Entrance > Door > Vehicle
+    const subteUnderPrompt = isUnderground ? subway.getUndergroundPrompt(player) : null;
+    const subteSurfacePrompt = !isUnderground && subway ? subway.getSurfacePrompt(player) : null;
     const indoorPrompt = interiors.getIndoorPrompt(player);
     const doorPrompt = interiors.getOutdoorDoorPrompt(player);
     const garagePrompt = activities.getGaragePromptText(player);
-    if (indoorPrompt) {
+    if (subteUnderPrompt) {
+      this.elVehPanel.classList.remove('visible');
+      this._setTextIfChanged('interact', this.elInteract, subteUnderPrompt);
+      this.elInteract.classList.add('visible');
+    } else if (indoorPrompt) {
       this.elVehPanel.classList.remove('visible');
       this._setTextIfChanged('interact', this.elInteract, indoorPrompt);
       this.elInteract.classList.add('visible');
@@ -455,10 +466,13 @@ export class HUD {
       this._setTextIfChanged('vKmh', this.elVehKmh, String(Math.round(Math.abs(v.speed) * 3.6)));
       const hpPct = Math.max(0, (v.hp / v.maxHp) * 100);
       this.elVehHp.style.width = `${hpPct}%`;
-      this.elVehHp.style.background = hpPct > 45 ? '#5cd67d' : hpPct > 22 ? '#f2c14e' : '#e84545';
+      this.elVehHp.style.background = v.isOnFire ? '#ff3b3b' : hpPct > 45 ? '#5cd67d' : hpPct > 22 ? '#f2c14e' : '#e84545';
       this.elVehNitro.style.width = `${v.nitro}%`;
 
-      if (garagePrompt) {
+      if (v.isOnFire && !v.exploded) {
+        this._setTextIfChanged('interact', this.elInteract, '¡VEHÍCULO EN LLAMAS! BAJÁ YA [F / E]');
+        this.elInteract.classList.add('visible');
+      } else if (garagePrompt) {
         this._setTextIfChanged('interact', this.elInteract, garagePrompt);
         this.elInteract.classList.add('visible');
       } else if (v.type === 'taxi' && !activities.taxiActive && missionManager.state !== 'active') {
@@ -469,7 +483,10 @@ export class HUD {
       }
     } else {
       this.elVehPanel.classList.remove('visible');
-      if (doorPrompt) {
+      if (subteSurfacePrompt) {
+        this._setTextIfChanged('interact', this.elInteract, subteSurfacePrompt);
+        this.elInteract.classList.add('visible');
+      } else if (doorPrompt) {
         this._setTextIfChanged('interact', this.elInteract, doorPrompt);
         this.elInteract.classList.add('visible');
       } else if (nearbyVehicle) {
@@ -481,11 +498,11 @@ export class HUD {
     }
 
     if (!interiors.isIndoors()) {
-      this._renderMinimap(player, vehicles, npcManager, police, routes, interiors.venues);
+      this._renderMinimap(player, vehicles, npcManager, police, routes, interiors.venues, subway);
     }
   }
 
-  _renderMinimap(player, vehicles, npcManager, police, routes, venues = []) {
+  _renderMinimap(player, vehicles, npcManager, police, routes, venues = [], subway = null) {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -497,8 +514,10 @@ export class HUD {
     ctx.fillStyle = '#091522';
     ctx.fillRect(0, 0, w, h);
 
-    const worldToMiniX = (wx) => w * 0.5 + (wx - player.x) * pxPerMeter;
-    const worldToMiniY = (wz) => h * 0.5 + (wz - player.z) * pxPerMeter;
+    const mapCenterX = subway && subway.isUnderground ? player.x : player.x;
+    const mapCenterZ = subway && subway.isUnderground ? 18 : player.z;
+    const worldToMiniX = (wx) => w * 0.5 + (wx - mapCenterX) * pxPerMeter;
+    const worldToMiniY = (wz) => h * 0.5 + (wz - mapCenterZ) * pxPerMeter;
 
     const mapX = worldToMiniX(md.worldMin);
     const mapY = worldToMiniY(md.worldMin);
@@ -509,6 +528,40 @@ export class HUD {
     if (riverX < w) {
       ctx.fillStyle = '#0d263e';
       ctx.fillRect(riverX, 0, w - riverX, h);
+    }
+
+    // Subte Línea B underground rail line, 4 red 'B' stations & live moving Subte train!
+    if (subway) {
+      const subY = worldToMiniY(18);
+      const sx0 = worldToMiniX(SUBWAY_STATIONS[0].x);
+      const sx1 = worldToMiniX(SUBWAY_STATIONS[SUBWAY_STATIONS.length - 1].x);
+      ctx.strokeStyle = 'rgba(210, 38, 46, 0.72)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(sx0, subY);
+      ctx.lineTo(sx1, subY);
+      ctx.stroke();
+
+      ctx.font = 'bold 9px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let i = 0; i < SUBWAY_STATIONS.length; i++) {
+        const st = SUBWAY_STATIONS[i];
+        const bx = worldToMiniX(st.surfaceX);
+        const by = worldToMiniY(st.surfaceZ);
+        if (bx < 4 || bx > w - 4 || by < 4 || by > h - 4) continue;
+        ctx.fillStyle = '#b01c24';
+        ctx.fillRect(bx - 5.5, by - 5.5, 11, 11);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('B', bx, by + 0.5);
+      }
+
+      // Live Subte train blip gliding along Línea B!
+      const tx = worldToMiniX(subway.trainX);
+      if (tx >= 2 && tx <= w - 2 && subY >= 2 && subY <= h - 2) {
+        ctx.fillStyle = '#ffdf4d';
+        ctx.fillRect(tx - 6, subY - 2.5, 12, 5);
+      }
     }
 
     // Real Street-Following GPS Polyline!

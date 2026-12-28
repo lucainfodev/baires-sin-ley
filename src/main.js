@@ -15,6 +15,7 @@ import { WeaponSystem } from './gameplay/WeaponSystem.js';
 import { MissionManager } from './gameplay/MissionManager.js';
 import { WorldActivities } from './gameplay/WorldActivities.js';
 import { InteriorManager } from './gameplay/InteriorManager.js';
+import { SubwaySystem } from './world/SubwaySystem.js';
 import { HUD } from './ui/HUD.js';
 import { Menu } from './ui/Menu.js';
 
@@ -78,6 +79,7 @@ class Game {
       this.hud,
       this.police
     );
+    this.subway = new SubwaySystem(this.engine.scene, this.city, this.audio, this.hud);
 
     this.menu = new Menu(this.uiRoot, this.minimapData, {
       onContinue: () => this.startGame(true),
@@ -192,7 +194,9 @@ class Game {
       ? [this.activities.getTaxiWaypoint()]
       : this.missions.getMinimapWaypoints();
     return {
-      player: this.player,
+      player: this.subway.isUnderground
+        ? { x: this.player.x, z: 18, yaw: this.player.yaw }
+        : this.player,
       indoors: this.interiors.isIndoors(),
       money: this.player.money,
       missionsCompleted: this.missions.missionsCompleted,
@@ -211,6 +215,9 @@ class Game {
     this.hud.setVisible(true);
     if (this.interiors.isIndoors()) {
       this.interiors.exitVenue(this.player);
+    }
+    if (this.subway.isUnderground) {
+      this.subway.exitToSurface(this.player);
     }
     this.police.reset();
     this.weapons.refillMagazines();
@@ -233,6 +240,9 @@ class Game {
   returnToTitle() {
     if (this.interiors.isIndoors()) {
       this.interiors.exitVenue(this.player);
+    }
+    if (this.subway.isUnderground) {
+      this.subway.exitToSurface(this.player);
     }
     this.state = GAME_STATES.MENU;
     this.input.setEnabled(false);
@@ -271,6 +281,9 @@ class Game {
 
     if (this.interiors.isIndoors()) {
       this.interiors.exitVenue(this.player);
+    }
+    if (this.subway.isUnderground) {
+      this.subway.exitToSurface(this.player);
     }
     this.police.reset();
     this.weapons.refillMagazines();
@@ -327,11 +340,17 @@ class Game {
       this.engine.addScreenShake(1.4, 0.7);
       this.engine.triggerFlashLight(vehicle.x, 3.0, vehicle.z, 0xff7b24, 16.0, 0.45);
       this.npcManager.alertPanic(vehicle.x, vehicle.z, 55);
+      // Blast radius damages nearby NPCs, officers & player
+      const allTargets = [...this.npcManager.getAllLivingNPCs(), ...this.police.getLivingOfficers()];
+      for (let i = 0; i < allTargets.length; i++) {
+        const a = allTargets[i];
+        if (Math.hypot(a.x - vehicle.x, a.z - vehicle.z) < 8.5) a.takeDamage(200);
+      }
       const dist = Math.hypot(this.player.x - vehicle.x, this.player.z - vehicle.z);
       if (this.player.inVehicle === vehicle) {
         this.player.exitVehicle(this.collisions);
         this.player.takeDamage(200);
-      } else if (dist < 8) {
+      } else if (dist < 8.5) {
         this.player.takeDamage(90);
       }
     } else if (eventType === 'impact' && vehicle === this.player.inVehicle) {
@@ -372,6 +391,7 @@ class Game {
       missionManager: this.missions,
       activities: this.activities,
       interiors: this.interiors,
+      subway: this.subway,
       streamingStats: this.city.getStreamingStats(),
       vehicles: this.vehicles,
       npcManager: this.npcManager,
@@ -383,15 +403,78 @@ class Game {
     input.endFrame();
   }
 
+  _updateUnderground(dt) {
+    const player = this.player;
+    const input = this.input;
+
+    // Walk freely on platform (when not riding the train)
+    if (!this.subway.ridingTrain) {
+      player.update(dt, input, this.engine.camYaw, null, []);
+    }
+    this.subway.update(dt, player, input);
+
+    // If player just exited stairs back to street, switch smoothly!
+    if (!this.subway.isUnderground) {
+      input.endFrame();
+      return;
+    }
+
+    // Hiding underground in the Subte cools off police wanted stars!
+    if (this.police.wantedStars > this.police.minMissionStars) {
+      this.police.isEvading = true;
+      this.police.evasionTimer -= dt * 1.4;
+      if (this.police.evasionTimer <= 0) {
+        this.police.wantedStars = this.police.minMissionStars;
+        this.police.isEvading = false;
+        this.hud.showSubtitle('RADIO:', 'Perdiste a la Federal bajo tierra en el Subte.');
+      }
+    }
+
+    this.engine.updateSubwayCamera(dt, player, this.subway, input);
+    this.audio.updateContinuous(dt, false, 0, false, false, false);
+
+    this.hud.update(dt, {
+      player,
+      weapon: this.weapons,
+      police: this.police,
+      missionManager: this.missions,
+      activities: this.activities,
+      interiors: this.interiors,
+      subway: this.subway,
+      streamingStats: this.city.getStreamingStats(),
+      vehicles: this.vehicles,
+      npcManager: this.npcManager,
+      nearbyVehicle: null,
+      atmosphereLabel: 'SUBTE LÍNEA B',
+      muted: this.audio.muted
+    });
+
+    input.endFrame();
+  }
+
   _updatePlaying(dt) {
     if (this.interiors.isIndoors()) {
+      this.subway.update(dt, this.player, this.input);
       this._updateIndoors(dt);
       return;
     }
+    if (this.subway.isUnderground) {
+      this._updateUnderground(dt);
+      return;
+    }
+
+    // Keep the Subte Línea B train running constantly beneath Buenos Aires!
+    this.subway.update(dt, this.player, this.input);
 
     const player = this.player;
     const input = this.input;
     const prevMissionsCompleted = this.missions.missionsCompleted;
+
+    // Seamless walk-in down any Boca de Subte staircase on foot!
+    if (!player.inVehicle && !player.vehicleAnim && this.subway.tryEnterFromSurface(player, false)) {
+      input.endFrame();
+      return;
+    }
 
     this.engine.updateAtmosphere(dt);
 
@@ -412,6 +495,9 @@ class Game {
       if (player.inVehicle) {
         player.startExitVehicle(this.collisions);
         this.audio.playBeep(320, 0.06);
+      } else if (this.subway.tryEnterFromSurface(player, true)) {
+        input.endFrame();
+        return;
       } else if (this.interiors.tryInteractDoor(player)) {
         input.endFrame();
         return;
@@ -519,6 +605,7 @@ class Game {
       const v = this.vehicles[i];
       if (v === player.inVehicle || v.isTraffic) continue;
       if (this.police.units.some((u) => u.vehicle === v)) continue;
+      v.mesh.visible = true;
       v.updatePhysics(
         dt,
         { throttle: 0, steer: 0, handbrake: Math.abs(v.speed) < 1.5, nitro: false },
@@ -627,6 +714,7 @@ class Game {
       missionManager: this.missions,
       activities: this.activities,
       interiors: this.interiors,
+      subway: this.subway,
       streamingStats: this.city.getStreamingStats(),
       vehicles: this.vehicles,
       npcManager: this.npcManager,

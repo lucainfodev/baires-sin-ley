@@ -526,6 +526,53 @@ export class Engine {
     }
   }
 
+  updateSubwayCamera(dt, player, subway, input) {
+    this.scene.fog.density = 0.0045;
+    this.scene.background.setHex(0x0b0e14);
+    this.scene.fog.color.setHex(0x0b0e14);
+    const oz = subway.undergroundRoot.position.z;
+
+    if (subway.ridingTrain) {
+      const leadX = subway.trainX + subway.trainDir * 4.5;
+      const camX = subway.trainX - subway.trainDir * 6.5;
+      this._desiredPos.set(camX, 2.35, oz + 3.65);
+      this._desiredLook.set(leadX, 1.45, oz - 2.0);
+      const sm = 1 - Math.exp(-8 * dt);
+      this.camPos.lerp(this._desiredPos, sm);
+      this.camLookAt.lerp(this._desiredLook, sm);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLookAt);
+      if (this.skyGroup) this.skyGroup.position.set(subway.trainX, 0, oz);
+      return;
+    }
+
+    const mouseDelta = input.consumeMouseDelta();
+    if (Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001) {
+      this.camYaw -= mouseDelta.x * 0.0028;
+      this.camPitch = Math.max(-0.42, Math.min(0.42, this.camPitch + mouseDelta.y * 0.0022));
+    }
+
+    const dist = 3.8;
+    const pivotY = player.y + 1.38;
+    const idealX = player.x + Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist;
+    const idealY = Math.max(0.95, Math.min(4.55, pivotY + 0.5 + Math.sin(this.camPitch) * dist));
+    const idealZ = Math.max(oz - 4.4, Math.min(oz + 8.45, player.z + Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist));
+
+    this._desiredPos.set(idealX, idealY, idealZ);
+    const sm = 1 - Math.exp(-14 * dt);
+    this.camPos.lerp(this._desiredPos, sm);
+    this.camera.position.copy(this.camPos);
+
+    const lookDist = 10.0;
+    const lookX = player.x - Math.sin(this.camYaw) * Math.cos(this.camPitch) * lookDist;
+    const lookY = pivotY - Math.sin(this.camPitch) * lookDist;
+    const lookZ = player.z - Math.cos(this.camYaw) * Math.cos(this.camPitch) * lookDist;
+    this._desiredLook.set(lookX, lookY, lookZ);
+    this.camLookAt.lerp(this._desiredLook, sm);
+    this.camera.lookAt(this.camLookAt);
+    if (this.skyGroup) this.skyGroup.position.set(player.x, 0, player.z);
+  }
+
   updateArrestCamera(dt, player) {
     this.camYaw += dt * 0.55;
     const dist = 4.2;

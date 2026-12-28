@@ -303,6 +303,22 @@ REAR_GLOW_POOL_GEO.rotateX(-Math.PI / 2);
 const SMOKE_GEO = new THREE.DodecahedronGeometry(0.46, 0);
 const SPARK_GEO = new THREE.BoxGeometry(0.11, 0.11, 0.11);
 const SPARK_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 2.1, 0.5) });
+const FIRE_CONE_GEO = new THREE.ConeGeometry(0.36, 1.25, 7);
+const FIRE_OUTER_MAT = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(3.4, 1.15, 0.16),
+  transparent: true,
+  opacity: 0.9
+});
+const FIRE_INNER_MAT = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(3.8, 2.4, 0.55),
+  transparent: true,
+  opacity: 0.95
+});
+const CHARRED_MAT = new THREE.MeshStandardMaterial({
+  color: 0x0e0f12,
+  roughness: 0.98,
+  metalness: 0.12
+});
 
 const DRIVER_SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xd1a380, roughness: 0.72 });
 const DRIVER_HAIR_MAT = new THREE.MeshStandardMaterial({ color: 0x1a1512, roughness: 0.88 });
@@ -418,6 +434,12 @@ export class Vehicle {
     this.isNitroActive = false;
 
     this.exploded = false;
+    this.isOnFire = false;
+    this.burnTimer = 0;
+    this.postExplodeFireTimer = 0;
+    this._pendingExplodeCb = null;
+    this.fireGroup = null;
+    this.fireFlames = [];
     this.driver = null;
     this.isTraffic = false;
     this.isPolice = type === 'police';
@@ -1333,8 +1355,42 @@ export class Vehicle {
     }
   }
 
+  _ensureFireGroup(fullWreck = false) {
+    if (!this.fireGroup) {
+      this.fireGroup = new THREE.Group();
+      this.fireFlames = [];
+      const spots = this.isMoto
+        ? [[0, 0.72, 0.15, 0.85], [0, 0.68, -0.25, 0.7]]
+        : this.type === 'colectivo'
+          ? [[0, 1.8, 3.2, 1.5], [0, 2.2, 0, 1.8], [0, 1.8, -3.2, 1.5], [0.6, 1.7, 1.6, 1.3], [-0.6, 1.7, -1.6, 1.3]]
+          : [[0, 0.95, this.halfL * 0.55, 1.1], [-0.35, 0.9, this.halfL * 0.45, 0.85], [0.35, 0.9, this.halfL * 0.45, 0.85], [0, 1.15, 0, 1.25], [0, 0.92, -this.halfL * 0.45, 0.95]];
+
+      for (let i = 0; i < spots.length; i++) {
+        const [fx, fy, fz, sc] = spots[i];
+        const fg = new THREE.Group();
+        fg.position.set(fx, fy, fz);
+        const outer = new THREE.Mesh(FIRE_CONE_GEO, FIRE_OUTER_MAT);
+        outer.position.y = 0.55 * sc;
+        outer.scale.setScalar(sc);
+        const inner = new THREE.Mesh(FIRE_CONE_GEO, FIRE_INNER_MAT);
+        inner.position.y = 0.4 * sc;
+        inner.scale.setScalar(sc * 0.6);
+        fg.add(outer, inner);
+        this.fireGroup.add(fg);
+        this.fireFlames.push({ group: fg, baseScale: sc, phase: i * 1.4, engineOnly: i < 3 });
+      }
+      this.bodyPivot.add(this.fireGroup);
+    }
+    this.fireGroup.visible = true;
+    for (let i = 0; i < this.fireFlames.length; i++) {
+      this.fireFlames[i].group.visible = fullWreck || this.fireFlames[i].engineOnly;
+    }
+  }
+
   takeDamage(amount, onExplode = null, hitZone = 'front') {
     if (this.exploded) return;
+    if (onExplode) this._pendingExplodeCb = onExplode;
+
     this.hp = Math.max(0, this.hp - amount);
     const norm = Math.min(1, amount / (this.maxHp * 0.55));
     if (hitZone === 'front') this.frontDamage = Math.min(1, this.frontDamage + norm);
@@ -1342,45 +1398,144 @@ export class Vehicle {
     else this.sideDamage = Math.min(1, this.sideDamage + norm);
 
     this._updateDamageVisuals();
-    if (this.hp <= 0) this.explode(onExplode);
+
+    // Catch fire for ~3.4s BEFORE exploding so player sees flames & can bail out!
+    if (!this.isOnFire && this.hp <= this.maxHp * 0.22) {
+      this.isOnFire = true;
+      this.burnTimer = 3.4;
+      this.hp = Math.max(1, this.hp);
+      this._ensureFireGroup(false);
+    } else if (this.isOnFire) {
+      // Extra bullets/impacts on an already burning vehicle accelerate detonation
+      this.burnTimer -= Math.min(0.9, amount * 0.022);
+      if (this.burnTimer <= 0) {
+        this.explode(this._pendingExplodeCb || onExplode);
+      }
+    }
   }
 
   explode(onExplode = null) {
     if (this.exploded) return;
     this.exploded = true;
+    this.isOnFire = true;
+    this.burnTimer = 0;
+    this.postExplodeFireTimer = 28.0;
     this.hp = 0;
-    this.vx *= 0.2;
-    this.vz *= 0.2;
+    this.vx *= 0.22;
+    this.vz *= 0.22;
     this.speed = 0;
     this.isNitroActive = false;
     this.sirenActive = false;
     if (this.nitroFlame) this.nitroFlame.visible = false;
     if (this.sirenPointLight) this.sirenPointLight.intensity = 0;
-    for (const b of this.headlightBeams) b.visible = false;
     if (this.roadLightPool) this.roadLightPool.visible = false;
     if (this.rearLightPool) this.rearLightPool.visible = false;
     if (this.driverMesh) this.driverMesh.visible = false;
+    if (this.driverDoorPivot) this.driverDoorPivot.visible = false;
 
-    this.bodyMat.color.setHex(0x161618);
+    // 1. Remove ALL wheels so the charred carcass drops directly onto the asphalt!
+    for (let i = 0; i < this.wheels.length; i++) this.wheels[i].visible = false;
+    for (let i = 0; i < this.frontWheels.length; i++) this.frontWheels[i].visible = false;
+
+    // 2. Turn entire remaining vehicle shape into a blackened charred metal hulk & shatter glass/lights!
+    this.bodyPivot.traverse((obj) => {
+      if (!obj.isMesh) return;
+      if (this.fireGroup && (obj === this.fireGroup || obj.parent?.parent === this.fireGroup)) return;
+      if (obj.material === CLEAR_GLASS_MAT || obj.material === getCrackedGlassMat()) {
+        obj.visible = false;
+        return;
+      }
+      obj.material = CHARRED_MAT;
+    });
+    this.bodyMat.color.setHex(0x0e0f12);
     this.bodyMat.roughness = 0.98;
 
-    const expGeo = new THREE.SphereGeometry(2.7, 14, 12);
+    // 3. Physical explosion pop + drop chassis low without wheels + crumple hood!
+    this.y = this.isMoto ? -0.04 : -0.18;
+    this.bounceVel = this.isMoto ? 3.8 : 4.8;
+    if (this.hoodGroup) {
+      this.hoodGroup.rotation.x = -0.34;
+      this.hoodGroup.rotation.z = 0.1;
+    }
+
+    // 4. Keep flames burning across the charred wreck!
+    this._ensureFireGroup(true);
+
+    // 5. Big initial fireball sphere
+    const expGeo = new THREE.SphereGeometry(this.isMoto ? 2.1 : 3.2, 14, 12);
     const expMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(3.4, 1.35, 0.28),
+      color: new THREE.Color(3.6, 1.4, 0.25),
       transparent: true,
-      opacity: 0.95
+      opacity: 0.96
     });
     this.explosionMesh = new THREE.Mesh(expGeo, expMat);
     this.explosionMesh.position.set(this.x, 1.4, this.z);
     this.scene.add(this.explosionMesh);
-    this.explosionTimer = 0.75;
+    this.explosionTimer = 0.8;
 
-    if (onExplode) onExplode(this);
+    const cb = onExplode || this._pendingExplodeCb;
+    if (cb) cb(this);
   }
 
   updatePhysics(dt, controls, collisions, onCrash = null) {
     this._updateFX(dt);
-    if (this.exploded) return;
+
+    // Animate burning fire flames (both pre-explosion engine fire AND post-explosion charred wreck fire!)
+    if (this.isOnFire && this.fireGroup) {
+      const now = performance.now() * 0.016;
+      const fireScale = this.exploded ? Math.min(1, this.postExplodeFireTimer / 4.0) : 1.0;
+      this.fireGroup.visible = fireScale > 0.04;
+      if (this.fireGroup.visible) {
+        for (let i = 0; i < this.fireFlames.length; i++) {
+          const fl = this.fireFlames[i];
+          if (!fl.group.visible) continue;
+          const flick = 0.78 + Math.sin(now + fl.phase) * 0.28 + Math.cos(now * 1.9 + fl.phase) * 0.14;
+          fl.group.scale.set(fireScale, flick * fireScale, fireScale);
+        }
+      }
+    }
+
+    // Post-explosion charred wreck physics: finish bounce landing, slow slide, burn & emit black smoke!
+    if (this.exploded) {
+      this.vx *= Math.exp(-4.5 * dt);
+      this.vz *= Math.exp(-4.5 * dt);
+      this.x += this.vx * dt;
+      this.z += this.vz * dt;
+      this.bounceVel -= 18 * dt;
+      this.bounceY += this.bounceVel * dt;
+      if (this.bounceY < 0) {
+        this.bounceY = 0;
+        this.bounceVel = Math.abs(this.bounceVel) > 1.2 ? -this.bounceVel * 0.25 : 0;
+      }
+      this.mesh.position.set(this.x, this.y, this.z);
+      if (this.bodyPivot) {
+        this.bodyPivot.position.y = this.bounceY;
+        this.bodyPivot.rotation.z = this.isMoto ? 1.15 : 0.04;
+      }
+      if (this.postExplodeFireTimer > 0) {
+        this.postExplodeFireTimer = Math.max(0, this.postExplodeFireTimer - dt);
+        this.smokeTimer -= dt;
+        if (this.smokeTimer <= 0) {
+          this._spawnSmoke(0x111214, this.isMoto ? 0.55 : 0.95, (Math.random() - 0.5) * this.halfL);
+          this.smokeTimer = 0.16;
+        }
+      }
+      return;
+    }
+
+    // Pre-explosion fire countdown (flames + heavy dark smoke for ~3.4s before detonation!)
+    if (this.isOnFire) {
+      this.burnTimer -= dt;
+      this.smokeTimer -= dt;
+      if (this.smokeTimer <= 0) {
+        this._spawnSmoke(0x18181a, this.isMoto ? 0.45 : 0.78, this.halfL * 0.55);
+        this.smokeTimer = 0.11;
+      }
+      if (this.burnTimer <= 0) {
+        this.explode(this._pendingExplodeCb || (onCrash ? () => onCrash(this, 'explode') : null));
+        return;
+      }
+    }
 
     // Show visible seated driver inside cabin (or on motorcycle) whenever driven by Player, Traffic or Police!
     if (this.driverMesh) {

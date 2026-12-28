@@ -21,16 +21,17 @@ export class TrafficManager {
     this.scene = scene;
     this.allVehicles = allVehicles;
     this.agents = [];
-    this.targetCount = 20;
+    this.targetCount = 28;
   }
 
   spawnInitialTraffic() {
     const types = ['taxi', 'sedan', 'moto', 'taxi', 'sedan', 'pickup', 'moto', 'sedan', 'sport'];
 
-    // 2 drivable Colectivos Línea 60 cruising Av. 9 de Julio & Av. Corrientes (AVENUE_IDX = 6)
+    // 3 drivable Colectivos Línea 60 cruising Av. 9 de Julio & Av. Corrientes (AVENUE_IDX = 6)
     const busConfigs = [
       { axis: 'z', roadIdx: AVENUE_IDX, dir: 1, x: -9.5, z: -120, yaw: 0 },
-      { axis: 'x', roadIdx: AVENUE_IDX, dir: -1, x: 115, z: -9.5, yaw: -Math.PI / 2 }
+      { axis: 'x', roadIdx: AVENUE_IDX, dir: -1, x: 115, z: -9.5, yaw: -Math.PI / 2 },
+      { axis: 'z', roadIdx: AVENUE_IDX, dir: -1, x: 9.5, z: 140, yaw: Math.PI }
     ];
     for (const bc of busConfigs) {
       const bus = new Vehicle(this.scene, 'colectivo', bc.x, bc.z, bc.yaw);
@@ -149,6 +150,39 @@ export class TrafficManager {
         v.isTraffic = false;
         this.agents.splice(i, 1);
         continue;
+      }
+
+      // Distance culling & recycling keeps 28 traffic cars lively near the player at 60 FPS!
+      const distPlayerSq = (v.x - player.x) * (v.x - player.x) + (v.z - player.z) * (v.z - player.z);
+      v.mesh.visible = distPlayerSq < 210 * 210;
+      if (distPlayerSq > 280 * 280 && !ag.keepAvenue) {
+        // Relocate distant car to a road ~115m away from the player
+        let bestIdx = 2;
+        let bestScore = Infinity;
+        const arr = ag.axis === 'z' ? ROAD_X : ROAD_Z;
+        const pCoord = ag.axis === 'z' ? player.x : player.z;
+        for (let r = 1; r < arr.length - 1; r++) {
+          const sc = Math.abs(Math.abs(arr[r] - pCoord) - 95);
+          if (sc < bestScore) {
+            bestScore = sc;
+            bestIdx = r;
+          }
+        }
+        ag.roadIdx = bestIdx;
+        const lo = getLaneOffset(bestIdx);
+        if (ag.axis === 'z') {
+          v.x = ROAD_X[bestIdx] + (ag.dir > 0 ? -lo : lo);
+          v.z = Math.max(-400, Math.min(260, player.z - ag.dir * 95));
+          v.yaw = ag.dir > 0 ? 0 : Math.PI;
+        } else {
+          v.z = ROAD_Z[bestIdx] + (ag.dir > 0 ? lo : -lo);
+          v.x = Math.max(-400, Math.min(260, player.x - ag.dir * 95));
+          v.yaw = ag.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        }
+        v.vx = 0;
+        v.vz = 0;
+        v.speed = 0;
+        v.mesh.position.set(v.x, v.y, v.z);
       }
 
       ag.turnCooldown = Math.max(0, ag.turnCooldown - dt);

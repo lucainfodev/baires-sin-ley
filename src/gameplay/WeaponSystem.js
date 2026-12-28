@@ -227,11 +227,10 @@ export class WeaponSystem {
     if (vehicles) {
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
-        if (v.exploded) continue;
         const t = this._raySphere(this._scanCamPos, this._scanCamDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.92);
         if (t !== null && t > 1.2 && t < bestDist) {
           bestDist = t;
-          found = 'vehicle';
+          found = v.exploded ? 'none' : 'vehicle';
         }
       }
     }
@@ -363,12 +362,11 @@ export class WeaponSystem {
 
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
-        if (v.exploded) continue;
         const t = this._raySphere(this._fireCamPos, this._fireRayDir, v.x, 1.0, v.z, Math.max(v.halfW, v.halfL) * 0.95);
         if (t !== null && t > 1.2 && t < bestDist) {
           bestDist = t;
-          hitType = 'vehicle';
-          hitTarget = v;
+          hitType = v.exploded ? 'world' : 'vehicle';
+          hitTarget = v.exploded ? null : v;
           isHeadshot = false;
           hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, t);
         }
