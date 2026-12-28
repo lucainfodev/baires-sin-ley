@@ -340,7 +340,7 @@ export class HUD {
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
 
     const isUnderground = !!(subway && subway.isUnderground);
-    const showReticle = !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !isUnderground && !police.arrestSequence;
+    const showReticle = !!player.isAiming && !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !isUnderground && !police.arrestSequence;
     this.elCrosshair.classList.toggle('visible', showReticle);
     if (showReticle) {
       const wId = weapon.current.id;
