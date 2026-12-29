@@ -17,7 +17,10 @@ const TRACK_MAX_X = 204;
 const PLATFORM_HALF_L = 22;
 export const SUBWAY_OZ = 900; // Isolated Z-plane so surface traffic/NPCs can never clip into the underground tunnel!
 
+const _stationSignTexCache = new Map();
+
 function makeStationSignTex(title) {
+  if (_stationSignTexCache.has(title)) return _stationSignTexCache.get(title);
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 112;
@@ -39,6 +42,7 @@ function makeStationSignTex(title) {
   ctx.fillText(title, 102, 58);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  _stationSignTexCache.set(title, tex);
   return tex;
 }
 
@@ -104,7 +108,15 @@ export class SubwaySystem {
     this.doorOpen = 1.0; // 0..1 sliding doors
     this.trainDoorMeshes = [];
     this.trainGroup = null;
-    this.trainHeadlight = null;
+    this.trainHeadlightDesc = null;
+    this.eastEndLights = [];
+    this.westEndLights = [];
+    this._headLightMat = null;
+    this._tailLightMat = null;
+    this._lastTrainDir = 0;
+    this.lightSources = [];
+    this._emptyLights = [];
+    this.animTime = 0;
     this.commuters = [];
 
     this.undergroundRoot = new THREE.Group();
@@ -118,6 +130,14 @@ export class SubwaySystem {
     this._buildSurfaceEntrances();
     this._buildUndergroundWorld();
     this._buildTrain();
+  }
+
+  /**
+   * Returns lightweight underground light descriptors for Engine.js's fixed PointLight pool
+   * (zero runtime light add/remove -> zero shader recompilation freezes!).
+   */
+  getActiveLightSources() {
+    return this.isUnderground ? this.lightSources : this._emptyLights;
   }
 
   _buildSurfaceEntrances() {
@@ -188,18 +208,25 @@ export class SubwaySystem {
     const concreteMat = new THREE.MeshStandardMaterial({ color: 0x262b33, roughness: 0.9 });
     const tunnelWallMat = new THREE.MeshStandardMaterial({ color: 0x1d2128, roughness: 0.92 });
     const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.95 });
-    const tileMat = new THREE.MeshStandardMaterial({ map: makeTileTex(), roughness: 0.45, metalness: 0.08 });
-    const platformMat = new THREE.MeshStandardMaterial({ color: 0x454b54, roughness: 0.82 });
+    const tileMat = new THREE.MeshStandardMaterial({
+      map: makeTileTex(),
+      emissive: 0x181c24,
+      emissiveIntensity: 0.35,
+      roughness: 0.45,
+      metalness: 0.08
+    });
+    const platformMat = new THREE.MeshStandardMaterial({
+      color: 0x454b54,
+      emissive: 0x101318,
+      emissiveIntensity: 0.3,
+      roughness: 0.82
+    });
     const safetyYellowMat = new THREE.MeshBasicMaterial({ color: 0xf0c22e });
     const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x8f98a6, metalness: 0.85, roughness: 0.25 });
     const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x3b2d22, roughness: 0.94 });
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1c2838, metalness: 0.65, roughness: 0.4 });
     const benchMat = new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.78 });
     const lightStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.85, 1.95, 2.15) });
-
-    // Ambient underground fill + hemisphere lighting so tunnel is moody noir yet crisp & readable
-    const ugHemi = new THREE.HemisphereLight(0x9ab5d4, 0x2a2520, 0.95);
-    this.undergroundRoot.add(ugHemi);
 
     // 1. Continuous Track Bed & Concrete Tunnel Shell (x: -258..+224)
     const trackFloor = new THREE.Mesh(new THREE.BoxGeometry(tunnelLen, 0.4, 7.6), concreteMat);
@@ -287,17 +314,16 @@ export class SubwaySystem {
         sg.add(col);
       }
 
-      // Station overhead fluorescent fixtures & warm point lights
+      // Station overhead fluorescent fixtures & pooled point light descriptors
       for (const lx of [-11, 0, 11]) {
         const fix = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 0.45), lightStripMat);
         fix.position.set(lx, 4.92, 4.8);
         sg.add(fix);
       }
-      const stLight1 = new THREE.PointLight(0xeef4ff, 3.6, 28, 1.4);
-      stLight1.position.set(-9, 4.4, 4.8);
-      const stLight2 = new THREE.PointLight(0xffe7c2, 3.6, 28, 1.4);
-      stLight2.position.set(9, 4.4, 4.8);
-      sg.add(stLight1, stLight2);
+      this.lightSources.push(
+        { x: st.x - 9, y: 4.4, z: SUBWAY_OZ + 4.8, color: 0xeef4ff, intensity: 3.6, distance: 28 },
+        { x: st.x + 9, y: 4.4, z: SUBWAY_OZ + 4.8, color: 0xffe7c2, intensity: 3.6, distance: 28 }
+      );
 
       // Backlit iconic Subte Línea B station nameplates on both south wall & trackside!
       const signMat = new THREE.MeshBasicMaterial({
@@ -386,6 +412,8 @@ export class SubwaySystem {
     const interiorGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.35, 1.15) });
     const headLightMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 2.6, 2.0) });
     const tailLightMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.25, 0.2) });
+    this._headLightMat = headLightMat;
+    this._tailLightMat = tailLightMat;
 
     // 3 articulated classic Buenos Aires Subte Línea B cars (each 12.2m long, 2.9m wide, 3.2m tall)
     const carOffsets = [-13.0, 0, 13.0];
@@ -433,19 +461,21 @@ export class SubwaySystem {
         this.trainDoorMeshes.push({ left: doorL, right: doorR, baseX: doorX });
       }
 
-      // Headlights & Taillights on front (+X) & rear (-X) lead cars
+      // Headlights & Taillights on east (+X) & west (-X) lead cars (swapped dynamically with trainDir!)
       if (c === 2) {
         for (const lz of [-0.75, 0.75]) {
           const hl = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), headLightMat);
           hl.position.set(carLen * 0.5 + 0.04, 1.15, lz);
           cg.add(hl);
+          this.eastEndLights.push(hl);
         }
       }
       if (c === 0) {
         for (const lz of [-0.75, 0.75]) {
-          const tl = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), tailLightMat);
+          const tl = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), tailLightMat);
           tl.position.set(-carLen * 0.5 - 0.04, 1.15, lz);
           cg.add(tl);
+          this.westEndLights.push(tl);
         }
       }
 
@@ -453,10 +483,16 @@ export class SubwaySystem {
       train.add(cg);
     }
 
-    // Dynamic front headlight illuminating the underground tunnel ahead of the train!
-    this.trainHeadlight = new THREE.PointLight(0xfff0cc, 6.0, 32, 1.3);
-    this.trainHeadlight.position.set(20.5, 1.8, 0);
-    train.add(this.trainHeadlight);
+    // Dynamic front headlight descriptor for Engine.js's pooled PointLights
+    this.trainHeadlightDesc = {
+      x: this.trainX + this.trainDir * 20.5,
+      y: 1.18,
+      z: SUBWAY_OZ - 2.2,
+      color: 0xfff0cc,
+      intensity: 6.0,
+      distance: 32
+    };
+    this.lightSources.push(this.trainHeadlightDesc);
 
     this.trainGroup = train;
     this.undergroundRoot.add(train);
@@ -659,15 +695,23 @@ export class SubwaySystem {
         d.left.position.x = d.baseX - 0.38 - slide;
         d.right.position.x = d.baseX + 0.38 + slide;
       }
-      if (this.trainHeadlight) {
-        this.trainHeadlight.position.x = this.trainDir > 0 ? 20.5 : -20.5;
+      if (this.trainHeadlightDesc) {
+        this.trainHeadlightDesc.x = this.trainX + this.trainDir * 20.5;
+      }
+      if (this.trainDir !== this._lastTrainDir) {
+        this._lastTrainDir = this.trainDir;
+        const eastMat = this.trainDir > 0 ? this._headLightMat : this._tailLightMat;
+        const westMat = this.trainDir > 0 ? this._tailLightMat : this._headLightMat;
+        for (let i = 0; i < this.eastEndLights.length; i++) this.eastEndLights[i].material = eastMat;
+        for (let i = 0; i < this.westEndLights.length; i++) this.westEndLights[i].material = westMat;
       }
     }
 
     if (!this.isUnderground) return;
 
-    // Gentle idle breathing on platform commuters
-    const tNow = performance.now() * 0.002;
+    // Gentle idle breathing on platform commuters (pauses cleanly with dt!)
+    this.animTime += dt;
+    const tNow = this.animTime * 2.0;
     for (let i = 0; i < this.commuters.length; i++) {
       const c = this.commuters[i];
       c.group.position.y = c.baseY + Math.sin(tNow + c.phase) * 0.02;
@@ -701,14 +745,52 @@ export class SubwaySystem {
       return;
     }
 
-    // 3. Player Walking on Platform (strict zero-bug bounds + stairs climb + train boarding!)
+    // 3. Player Walking on Platform (strict zero-bug bounds + pillars/benches + stairs climb + train boarding!)
     const st = this.activeStation || this._nearestStation(player.x);
     const minX = st.x - PLATFORM_HALF_L + 0.9;
     const maxX = st.x + PLATFORM_HALF_L - 0.9;
+    const pRad = player.radius || 0.45;
+    let localZ = player.z - SUBWAY_OZ;
+
+    // Simple circle-vs-AABB pushout against station pillars & platform benches
+    const pushAABB = (bMinX, bMinZ, bMaxX, bMaxZ) => {
+      const cx = Math.max(bMinX, Math.min(player.x, bMaxX));
+      const cz = Math.max(bMinZ, Math.min(localZ, bMaxZ));
+      const dx = player.x - cx;
+      const dz = localZ - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < pRad * pRad) {
+        if (dSq > 1e-6) {
+          const d = Math.sqrt(dSq);
+          const ov = pRad - d;
+          player.x += (dx / d) * ov;
+          localZ += (dz / d) * ov;
+        } else {
+          const dL = Math.abs(player.x - bMinX);
+          const dR = Math.abs(bMaxX - player.x);
+          const dT = Math.abs(localZ - bMinZ);
+          const dB = Math.abs(bMaxZ - localZ);
+          const m = Math.min(dL, dR, dT, dB);
+          if (m === dL) player.x = bMinX - pRad;
+          else if (m === dR) player.x = bMaxX + pRad;
+          else if (m === dT) localZ = bMinZ - pRad;
+          else localZ = bMaxZ + pRad;
+        }
+      }
+    };
+
+    // Station pillars: px = -14, -5, 5, 14 at localZ = 4.4 (half-size 0.225)
+    pushAABB(st.x - 14.225, 4.175, st.x - 13.775, 4.625);
+    pushAABB(st.x - 5.225, 4.175, st.x - 4.775, 4.625);
+    pushAABB(st.x + 4.775, 4.175, st.x + 5.225, 4.625);
+    pushAABB(st.x + 13.775, 4.175, st.x + 14.225, 4.625);
+    // Platform benches: bx = -10, 10 at localZ = 7.7 (halfX 1.3, halfZ 0.325)
+    pushAABB(st.x - 11.3, 7.375, st.x - 8.7, 8.025);
+    pushAABB(st.x + 8.7, 7.375, st.x + 11.3, 8.025);
+
     player.x = Math.max(minX, Math.min(maxX, player.x));
 
     const inStairLane = Math.abs(player.x - st.x) < 1.65;
-    let localZ = player.z - SUBWAY_OZ;
     localZ = Math.max(1.65, Math.min(inStairLane ? 8.6 : 8.45, localZ));
     player.z = SUBWAY_OZ + localZ;
 

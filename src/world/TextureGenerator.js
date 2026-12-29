@@ -10,8 +10,9 @@ import { createNoise2D } from 'simplex-noise';
  * - Cached 2001 Argentine license plates
  */
 export class TextureGenerator {
-  constructor() {
+  constructor(maxAnisotropy = 8) {
     this.cache = new Map();
+    this.maxAnisotropy = Math.max(4, Math.min(16, maxAnisotropy || 8));
     let s = 20011220;
     const prng = () => {
       s = (s * 1664525 + 1013904223) >>> 0;
@@ -33,7 +34,7 @@ export class TextureGenerator {
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
     if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
+    tex.anisotropy = this.maxAnisotropy;
     tex.needsUpdate = true;
     return tex;
   }
@@ -559,7 +560,7 @@ export class TextureGenerator {
   }
 
   getSignTexture(text, bgColor = '#120a18', textColor = '#ff5468', borderColor = '#ff5468') {
-    const key = `sign_${text}_${textColor}`;
+    const key = `sign_${text}_${bgColor}_${textColor}_${borderColor}`;
     if (this.cache.has(key)) return this.cache.get(key);
 
     const c = this._makeCanvas(512, 128);
@@ -714,5 +715,19 @@ export class TextureGenerator {
     tex.colorSpace = THREE.SRGBColorSpace;
     this.cache.set(key, tex);
     return tex;
+  }
+
+  dispose() {
+    for (const val of this.cache.values()) {
+      if (!val) continue;
+      if (typeof val.dispose === 'function') {
+        val.dispose();
+      } else {
+        if (val.map) val.map.dispose();
+        if (val.normalMap) val.normalMap.dispose();
+        if (val.emissiveMap) val.emissiveMap.dispose();
+      }
+    }
+    this.cache.clear();
   }
 }

@@ -3,6 +3,7 @@ import {
   ROAD_X,
   ROAD_Z,
   getRoadHalfWidth,
+  getGroundHeight,
   isSignalIntersection,
   WORLD_MIN,
   WORLD_MAX
@@ -79,6 +80,10 @@ export class NPC {
     this.radius = 0.48;
 
     this.isHostile = isHostile;
+    this.isAngryBrawler = false;
+    this.brawlCooldown = 0;
+    this.brawlTimer = 0;
+    this.punchAnimTimer = 0;
     this.alive = true;
     this.hp = isHostile ? 95 : 40;
     this.fleeTimer = 0;
@@ -88,6 +93,8 @@ export class NPC {
     this.walkCycle = Math.random() * 6;
     this.idlePhase = Math.random() * 6;
     this.fireCooldown = 0.6 + Math.random() * 0.8;
+    this.strafeDir = Math.random() > 0.5 ? 1 : -1;
+    this.strafeTimer = 1.5 + Math.random() * 1.5;
     this.recoilKick = 0;
     this.deathTimer = 0;
     this.deathFall = 0;
@@ -108,6 +115,14 @@ export class NPC {
     this.startleTimer = 0;
     this.startleDirX = 0;
     this.startleDirZ = 0;
+    this._avoidVehicle = null;
+    this._avoidSide = 1;
+    this._avoidTimer = 0;
+    this._avoidStuckTimer = 0;
+    this._detourX = 0;
+    this._detourZ = 0;
+    this._detourTimer = 0;
+    this._detourCooldown = 0;
     this.ragVx = 0;
     this.ragVy = 0;
     this.ragVz = 0;
@@ -343,7 +358,7 @@ export class NPC {
   }
 
   fleeFrom(srcX, srcZ, duration = 6.0) {
-    if (!this.alive || this.isHostile) return;
+    if (!this.alive || this.isHostile || this.isAngryBrawler) return;
     const dx = this.x - srcX;
     const dz = this.z - srcZ;
     const d = Math.hypot(dx, dz) || 1;
@@ -492,7 +507,17 @@ export class NPC {
 
     this.hp = Math.max(12, this.hp - (isMoto ? 14 : 10));
     this.surviveRecoverTimer = 1.65;
-    this.fleeFrom(vehicle.x, vehicle.z, 10.0);
+    if (this.alive && Math.random() < 0.3) {
+      // ~30% of surviving carjacked drivers get furious and come after the player with fists!
+      this.isAngryBrawler = true;
+      this.fleeTimer = 0;
+      this.brawlCooldown = 0.45;
+      this.brawlTimer = 18.0;
+      this.punchAnimTimer = 0;
+    } else {
+      this.isAngryBrawler = false;
+      this.fleeFrom(vehicle.x, vehicle.z, 10.0);
+    }
     this._launchRagdoll(lx, vy, lz, true);
   }
 
@@ -503,6 +528,10 @@ export class NPC {
     this.deathFall = 0;
     this.beingTreated = false;
     this.fleeTimer = 0;
+    this.isAngryBrawler = false;
+    this.brawlCooldown = 0;
+    this.brawlTimer = 0;
+    this.punchAnimTimer = 0;
     this.hitStaggerTimer = 0;
     this.startleTimer = 0;
     this.ragActive = false;
@@ -677,6 +706,10 @@ export class NPC {
     // Active gunshot hit-stagger animation (visceral flinch + shove back!)
     if (this.hitStaggerTimer > 0) {
       this.hitStaggerTimer = Math.max(0, this.hitStaggerTimer - dt);
+      if (this.hitStaggerTimer <= 0 && this.isHostile) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.2;
+      }
       const t = this.hitStaggerTimer / 0.42;
       const pulse = Math.sin(t * Math.PI);
       this.x += this.hitDirX * (2.6 * t) * dt;
@@ -734,12 +767,176 @@ export class NPC {
 
     if (this.isHostile) {
       this._updateHostile(dt, player, collisions, onHostileShoot);
+    } else if (this.isAngryBrawler && !this.ragActive) {
+      this._updateAngryBrawler(dt, player, collisions, vehicles);
     } else {
       this._updateCivilian(dt, collisions, vehicles, signalState);
     }
 
+    // Hard OBB pushout against ALL vehicles (parked, stopped, slow & wrecks) so NPCs NEVER clip through cars!
+    this._resolveVehicleObstacles(vehicles);
+    const groundY = getGroundHeight(this.x, this.z);
+    this.y += (groundY - this.y) * Math.min(1, dt * 14);
+
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
+  }
+
+  /**
+   * Committed World-Space Corner Detour around parked/stopped vehicles:
+   * - When a vehicle blocks the NPC's path, picks ONE clear corner waypoint past the vehicle
+   *   and walks in a straight, steady line to it (ZERO oscillation, ZERO spinning in place!).
+   */
+  _steerAroundVehicles(dt, mx, mz, vehicles, collisions) {
+    if (this._detourCooldown > 0) this._detourCooldown = Math.max(0, this._detourCooldown - dt);
+
+    // 1. Continue walking straight toward active detour corner until reached or expired
+    if (this._detourTimer > 0) {
+      this._detourTimer -= dt;
+      const dx = this._detourX - this.x;
+      const dz = this._detourZ - this.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.9 || this._detourTimer <= 0) {
+        this._detourTimer = 0;
+        this._detourCooldown = 0.25;
+      } else {
+        return { x: dx / dist, z: dz / dist, avoiding: true };
+      }
+    }
+
+    if (!vehicles || vehicles.length === 0 || this._detourCooldown > 0) {
+      return { x: mx, z: mz, avoiding: false };
+    }
+
+    const mLen = Math.hypot(mx, mz) || 1;
+    const dmx = mx / mLen;
+    const dmz = mz / mLen;
+
+    // 2. Check if a point 1.15m ahead along our desired heading falls inside any vehicle's padded OBB
+    const probeX = this.x + dmx * 1.15;
+    const probeZ = this.z + dmz * 1.15;
+    let blocker = null;
+    let bSin = 0;
+    let bCos = 1;
+
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const dx = probeX - v.x;
+      const dz = probeZ - v.z;
+      const maxR = v.halfL + 2.4;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+
+      if (Math.abs(lx) < v.halfW + 0.75 && Math.abs(lz) < v.halfL + 0.85) {
+        blocker = v;
+        bSin = sinY;
+        bCos = cosY;
+        break;
+      }
+    }
+
+    if (!blocker) return { x: mx, z: mz, avoiding: false };
+
+    // 3. Evaluate the 4 padded corners around the blocking vehicle & pick the best reachable one!
+    const cw = blocker.halfW + 1.35;
+    const cl = blocker.halfL + 1.45;
+    const corners = [
+      { lx: cw, lz: cl },
+      { lx: -cw, lz: cl },
+      { lx: cw, lz: -cl },
+      { lx: -cw, lz: -cl }
+    ];
+
+    let bestX = 0;
+    let bestZ = 0;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < 4; i++) {
+      const c = corners[i];
+      const wx = blocker.x + c.lx * bCos + c.lz * bSin;
+      const wz = blocker.z - c.lx * bSin + c.lz * bCos;
+
+      // Skip corners that are inside a building/wall
+      if (collisions) {
+        const hitCheck = collisions.resolveCircle(wx, wz, 0.35);
+        if (hitCheck.hit) continue;
+      }
+
+      const toX = wx - this.x;
+      const toZ = wz - this.z;
+      const dist = Math.hypot(toX, toZ);
+      if (dist < 0.8) continue;
+
+      // Prefer corners that move forward in our desired direction (dmx, dmz) and are reasonably close
+      const forwardDot = (toX * dmx + toZ * dmz) / dist;
+      const score = forwardDot * 5.0 - dist * 0.45;
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = wx;
+        bestZ = wz;
+      }
+    }
+
+    if (bestScore > -Infinity) {
+      this._detourX = bestX;
+      this._detourZ = bestZ;
+      this._detourTimer = 2.6;
+      const dx = bestX - this.x;
+      const dz = bestZ - this.z;
+      const d = Math.hypot(dx, dz) || 1;
+      return { x: dx / d, z: dz / d, avoiding: true };
+    }
+
+    // All 4 corners blocked -> reverse smoothly!
+    return { x: -dmx, z: -dmz, avoiding: true };
+  }
+
+  /**
+   * Exact 2D Circle-vs-OBB collision pushout against ALL vehicles (parked, slow, or wrecked).
+   */
+  _resolveVehicleObstacles(vehicles) {
+    if (!vehicles) return;
+    const r = this.radius + 0.12;
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const dx = this.x - v.x;
+      const dz = this.z - v.z;
+      const maxReach = v.halfL + r + 0.6;
+      if (dx * dx + dz * dz > maxReach * maxReach) continue;
+
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const lx = dx * cosY - dz * sinY;
+      const lz = dx * sinY + dz * cosY;
+
+      const cx = Math.max(-v.halfW, Math.min(v.halfW, lx));
+      const cz = Math.max(-v.halfL, Math.min(v.halfL, lz));
+      const ox = lx - cx;
+      const oz = lz - cz;
+      const distSq = ox * ox + oz * oz;
+
+      if (distSq < r * r) {
+        let pushLx = 0;
+        let pushLz = 0;
+        if (distSq > 0.00001) {
+          const dist = Math.sqrt(distSq);
+          const overlap = r - dist;
+          pushLx = (ox / dist) * overlap;
+          pushLz = (oz / dist) * overlap;
+        } else {
+          const penX = v.halfW - Math.abs(lx);
+          const penZ = v.halfL - Math.abs(lz);
+          if (penX < penZ) pushLx = (lx >= 0 ? 1 : -1) * (penX + r);
+          else pushLz = (lz >= 0 ? 1 : -1) * (penZ + r);
+        }
+        this.x += pushLx * cosY + pushLz * sinY;
+        this.z += -pushLx * sinY + pushLz * cosY;
+      }
+    }
   }
 
   _isCarDangerousNearby(vehicles, tx, tz) {
@@ -759,8 +956,12 @@ export class NPC {
     if (this.fleeTimer > 0) {
       this.fleeTimer -= dt;
       const speed = 6.0;
-      this.x += this.fleeDirX * speed * dt;
-      this.z += this.fleeDirZ * speed * dt;
+      const steered = this._steerAroundVehicles(dt, this.fleeDirX, this.fleeDirZ, vehicles, collisions);
+      const sLen = Math.hypot(steered.x, steered.z) || 1;
+      const fx = steered.x / sLen;
+      const fz = steered.z / sLen;
+      this.x += fx * speed * dt;
+      this.z += fz * speed * dt;
       const res = collisions.resolveCircle(this.x, this.z, this.radius);
       this.x = res.x;
       this.z = res.z;
@@ -892,6 +1093,11 @@ export class NPC {
     }
 
     if (isWalking) {
+      const prevX = this.x;
+      const prevZ = this.z;
+      const steered = this._steerAroundVehicles(dt, mx, mz, vehicles, collisions);
+      mx = steered.x;
+      mz = steered.z;
       const len = Math.hypot(mx, mz) || 1;
       mx /= len;
       mz /= len;
@@ -901,11 +1107,32 @@ export class NPC {
       const res = collisions.resolveCircle(this.x, this.z, this.radius);
       this.x = res.x;
       this.z = res.z;
-      if (res.hit && this.navState === 'sidewalk') {
-        this.dir = -this.dir;
+      if (res.hit) {
+        this._detourTimer = 0;
+        if (this.navState === 'sidewalk') {
+          this.dir = -this.dir;
+        }
+      } else if (steered.avoiding) {
+        const moved = Math.hypot(this.x - prevX, this.z - prevZ);
+        if (moved < speed * dt * 0.25) {
+          this._avoidStuckTimer += dt;
+          if (this._avoidStuckTimer > 0.85) {
+            this._detourTimer = 0;
+            this._detourCooldown = 0.6;
+            if (this.navState === 'sidewalk') this.dir = -this.dir;
+            this._avoidStuckTimer = 0;
+          }
+        } else {
+          this._avoidStuckTimer = Math.max(0, this._avoidStuckTimer - dt);
+        }
       }
 
-      this.yaw = Math.atan2(mx, mz);
+      // Smooth human turning (eliminates instant 180-degree twitching/spinning!)
+      const targetYaw = Math.atan2(mx, mz);
+      let dYaw = targetYaw - this.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      this.yaw += dYaw * Math.min(1, dt * 7.0);
       const strideFreq = this.navState === 'jaywalk' ? 10.4 : 4.2 + this.walkSpeed * 1.15;
       const strideAmp = this.navState === 'jaywalk' ? 0.56 : 0.34 + this.walkSpeed * 0.05;
       this._animateStride(dt, strideFreq, strideAmp, false);
@@ -941,8 +1168,7 @@ export class NPC {
       }
     }
 
-    const onStreet = this.navState === 'crosswalk' || this.navState === 'jaywalk';
-    const targetY = onStreet ? 0.04 : 0.28;
+    const targetY = getGroundHeight(this.x, this.z);
     this.y += (targetY - this.y) * Math.min(1, dt * 10);
   }
 
@@ -988,21 +1214,129 @@ export class NPC {
     }
   }
 
+  _updateAngryBrawler(dt, player, collisions, vehicles) {
+    this.brawlTimer -= dt;
+    this.brawlCooldown = Math.max(0, this.brawlCooldown - dt);
+    this.punchAnimTimer = Math.max(0, this.punchAnimTimer - dt);
+
+    const dx = player.x - this.x;
+    const dz = player.z - this.z;
+    const dist = Math.hypot(dx, dz) || 1;
+
+    // Give up if player is downed, drove/ran >22m away, or >18s elapsed
+    if (!player.alive || this.brawlTimer <= 0 || dist > 22) {
+      this.isAngryBrawler = false;
+      this.punchAnimTimer = 0;
+      this.navState = 'sidewalk';
+      return;
+    }
+
+    const nx = dx / dist;
+    const nz = dz / dist;
+    this.yaw = Math.atan2(dx, dz);
+
+    if (dist >= 1.8) {
+      const steered = this._steerAroundVehicles(dt, nx, nz, vehicles, collisions);
+      const sLen = Math.hypot(steered.x, steered.z) || 1;
+      const mx = steered.x / sLen;
+      const mz = steered.z / sLen;
+      this.x += mx * 5.1 * dt;
+      this.z += mz * 5.1 * dt;
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+      this._animateStride(dt, 11.2, 0.58, false);
+      this.upperBody.rotation.x = 0.22;
+    } else {
+      this.leftLeg.rotation.x *= 0.82;
+      this.rightLeg.rotation.x *= 0.82;
+      this.leftKnee.rotation.x *= 0.82;
+      this.rightKnee.rotation.x *= 0.82;
+      this.bodyPivot.rotation.z *= 0.82;
+      this.upperBody.position.y = 0.84;
+
+      if (!player.inVehicle && this.brawlCooldown <= 0) {
+        this.brawlCooldown = 1.1;
+        this.punchAnimTimer = 0.36;
+        player.takeDamage(6, 'melee', nx, nz);
+      }
+    }
+
+    // Melee punch arm animation & boxer guard up close
+    if (this.punchAnimTimer > 0) {
+      const p = Math.sin((this.punchAnimTimer / 0.36) * Math.PI);
+      this.rightArm.rotation.x = -0.55 - 1.25 * p;
+      this.rightForearm.rotation.x = -0.95 + 0.8 * p;
+      this.leftArm.rotation.x = -1.15;
+      this.leftForearm.rotation.x = -1.25;
+      this.upperBody.rotation.y = -0.45 * p;
+      this.upperBody.rotation.x = 0.2 * p;
+    } else if (dist < 3.2) {
+      this.leftArm.rotation.x = -1.1;
+      this.leftForearm.rotation.x = -1.2;
+      this.rightArm.rotation.x = -1.05;
+      this.rightForearm.rotation.x = -1.15;
+    }
+  }
+
   _updateHostile(dt, player, collisions, onHostileShoot) {
     const dx = player.x - this.x;
     const dz = player.z - this.z;
     const dist = Math.hypot(dx, dz) || 1;
+    const nx = dx / dist;
+    const nz = dz / dist;
     this.yaw = Math.atan2(dx, dz);
 
-    if (dist < 54 && dist > 11) {
-      const step = 3.5 * dt;
-      this.x += (dx / dist) * step;
-      this.z += (dz / dist) * step;
+    let moving = false;
+    let strideRate = 7.5;
+
+    if (dist < 54) {
+      this.strafeTimer -= dt;
+      if (this.strafeTimer <= 0) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.2;
+      }
+
+      const px = -nz * this.strafeDir;
+      const pz = nx * this.strafeDir;
+
+      if (dist >= 18) {
+        // Advance toward effective combat range
+        const step = 3.5 * dt;
+        this.x += nx * step;
+        this.z += nz * step;
+        moving = true;
+        strideRate = 7.5;
+      } else if (dist >= 6.5) {
+        // Tactical lateral strafe while firing
+        const step = 2.3 * dt;
+        this.x += px * step;
+        this.z += pz * step;
+        moving = true;
+        strideRate = 6.2;
+      } else {
+        // Too close: backpedal + lateral strafe to avoid standing point-blank
+        let mx = -nx * 1.7 + px * 1.85;
+        let mz = -nz * 1.7 + pz * 1.85;
+        const mLen = Math.hypot(mx, mz) || 1;
+        const step = 2.4 * dt;
+        this.x += (mx / mLen) * step;
+        this.z += (mz / mLen) * step;
+        moving = true;
+        strideRate = 6.5;
+      }
+
       const res = collisions.resolveCircle(this.x, this.z, this.radius);
       this.x = res.x;
       this.z = res.z;
+      if (res.hit) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.2;
+      }
+    }
 
-      this.walkCycle += dt * 7.5;
+    if (moving) {
+      this.walkCycle += dt * strideRate;
       const s = Math.sin(this.walkCycle);
       this.leftLeg.rotation.x = s * 0.44;
       this.rightLeg.rotation.x = -s * 0.44;
@@ -1025,7 +1359,7 @@ export class NPC {
 
     this.fireCooldown -= dt;
     if (dist < 44 && this.fireCooldown <= 0 && player.alive) {
-      const blocked = collisions.raycastStatic(this.x, 1.45, this.z, dx / dist, 0, dz / dist, dist - 0.8);
+      const blocked = collisions.raycastStatic(this.x, 1.45, this.z, nx, 0, nz, dist - 0.8);
       if (!blocked) {
         this.fireCooldown = 1.05 + Math.random() * 0.65;
         this.recoilKick = 0.85;
@@ -1110,7 +1444,9 @@ export class NPCManager {
   }
 
   getAllLivingNPCs() {
-    const out = [];
+    if (!this._livingBuf) this._livingBuf = [];
+    const out = this._livingBuf;
+    out.length = 0;
     for (let i = 0; i < this.hostiles.length; i++) {
       if (this.hostiles[i].alive) out.push(this.hostiles[i]);
     }
@@ -1118,6 +1454,26 @@ export class NPCManager {
       if (this.civilians[i].alive) out.push(this.civilians[i]);
     }
     return out;
+  }
+
+  _trimCivilians(refX, refZ) {
+    while (this.civilians.length > this.maxCivilians + 8) {
+      let pickIdx = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < this.civilians.length - 1; i++) {
+        const c = this.civilians[i];
+        if (c.beingTreated) continue;
+        const dist = Math.hypot(c.x - refX, c.z - refZ);
+        const score = (!c.alive ? 10000 : 0) + dist - i * 0.5;
+        if (score > bestScore) {
+          bestScore = score;
+          pickIdx = i;
+        }
+      }
+      if (pickIdx === -1) break;
+      const [removed] = this.civilians.splice(pickIdx, 1);
+      if (removed) removed.dispose();
+    }
   }
 
   /**
@@ -1128,11 +1484,7 @@ export class NPCManager {
     const rider = new NPC(this.scene, moto.x, moto.z, false, plan);
     const killed = rider.ejectFromMoto(moto, launchVx, launchVz, impactSpeed);
     this.civilians.push(rider);
-    // Cap total civilian pool cleanly so memory/FPS stay rock-solid
-    if (this.civilians.length > this.maxCivilians + 8) {
-      const oldest = this.civilians.shift();
-      if (oldest) oldest.dispose();
-    }
+    this._trimCivilians(moto.x, moto.z);
     return { rider, killed };
   }
 
@@ -1144,10 +1496,7 @@ export class NPCManager {
     const victim = new NPC(this.scene, vehicle.x, vehicle.z, false, plan);
     victim.throwFromCarjack(vehicle, isMoto);
     this.civilians.push(victim);
-    if (this.civilians.length > this.maxCivilians + 8) {
-      const oldest = this.civilians.shift();
-      if (oldest) oldest.dispose();
-    }
+    this._trimCivilians(vehicle.x, vehicle.z);
     return victim;
   }
 
@@ -1165,14 +1514,15 @@ export class NPCManager {
   }
 
   update(dt, player, collisions, vehicles, onHostileShoot, onRunOver, signalState = 'ns_green') {
+    this._tick = ((this._tick || 0) + 1) & 1023;
     for (let i = this.civilians.length - 1; i >= 0; i--) {
       const c = this.civilians[i];
       const dx = c.x - player.x;
       const dz = c.z - player.z;
       const dSq = dx * dx + dz * dz;
 
-      c.mesh.visible = dSq < 155 * 155;
-      if (dSq > 265 * 265 && c.alive) {
+      c.mesh.visible = dSq < 125 * 125;
+      if (dSq > 245 * 245 && c.alive) {
         const plan = this._randomSidewalkPlanNear(player.x, player.z);
         c.x = plan.x;
         c.z = plan.z;
@@ -1181,10 +1531,14 @@ export class NPCManager {
         c.sideSign = plan.sideSign;
         c.dir = plan.dir;
         c.navState = 'sidewalk';
+        continue;
       }
 
-      if (dSq < 175 * 175) {
-        c.update(dt, player, collisions, vehicles, null, onRunOver, signalState);
+      if (dSq < 135 * 135) {
+        // Stagger far civilian updates (72..135m) to cut NPC CPU cost by ~55%!
+        if (dSq > 72 * 72 && ((this._tick + i) & 1) !== 0) continue;
+        const stepDt = dSq > 72 * 72 ? Math.min(0.08, dt * 2) : dt;
+        c.update(stepDt, player, collisions, vehicles, null, onRunOver, signalState);
       }
       if (!c.alive && c.deathTimer <= 0) {
         c.dispose();

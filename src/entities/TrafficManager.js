@@ -23,10 +23,13 @@ export class TrafficManager {
     this.allVehicles = allVehicles;
     this.agents = [];
     this.targetCount = 28;
+    this.respawnTimer = 0;
+    this._sirenVehicles = [];
+    this._driveOpts = { mustStop: false, allowReverseUnstick: true };
   }
 
   spawnInitialTraffic() {
-    const types = ['taxi', 'sedan', 'suv', 'moto', 'taxi', 'sedan', 'pickup', 'suv', 'moto', 'sport'];
+    const types = ['taxi', 'sedan', 'compacto', 'suv', 'moto', 'taxi', 'compacto', 'pickup', 'camion', 'suv', 'moto', 'sport'];
 
     // 3 drivable Colectivos Línea 60 cruising Av. 9 de Julio & Av. Corrientes
     const busConfigs = [
@@ -50,7 +53,8 @@ export class TrafficManager {
         reverseTimer: 0,
         reverseSteer: 0.75,
         reverseCooldown: 0,
-        keepAvenue: true
+        keepAvenue: true,
+        sirenYield: 0
       });
     }
 
@@ -89,7 +93,8 @@ export class TrafficManager {
         reverseTimer: 0,
         reverseSteer: i % 2 === 0 ? 0.8 : -0.8,
         reverseCooldown: 0,
-        keepAvenue: false
+        keepAvenue: false,
+        sirenYield: 0
       });
     }
   }
@@ -124,6 +129,24 @@ export class TrafficManager {
 
   update(dt, player, collisions, signalState = 'ns_green', audio = null, pedestrians = [], onCrash = null) {
     const now = performance.now();
+
+    // Collect active siren vehicles once per frame (zero allocations) for FPF / SAME / player yielding
+    const sirenVehicles = this._sirenVehicles;
+    sirenVehicles.length = 0;
+    for (let s = 0; s < this.allVehicles.length; s++) {
+      const sv = this.allVehicles[s];
+      if (sv.sirenActive && !sv.exploded) {
+        sirenVehicles.push(sv);
+      }
+    }
+    if (
+      player.inVehicle &&
+      player.inVehicle.sirenActive &&
+      !player.inVehicle.exploded &&
+      sirenVehicles.indexOf(player.inVehicle) === -1
+    ) {
+      sirenVehicles.push(player.inVehicle);
+    }
 
     for (let i = this.agents.length - 1; i >= 0; i--) {
       const ag = this.agents[i];
@@ -251,7 +274,45 @@ export class TrafficManager {
         wpZ = Math.cos(ang) * 14.5;
       }
 
-      const blockInfo = this._isBlockedAhead(v, player, pedestrians);
+      // F5 Traffic Yields to Sirens: pull smoothly 2.6m toward the right curb & slow/brake for approaching FPF/SAME sirens
+      let minSirenDist = Infinity;
+      if (sirenVehicles.length > 0) {
+        for (let s = 0; s < sirenVehicles.length; s++) {
+          const sv = sirenVehicles[s];
+          if (sv === v) continue;
+          const sdx = v.x - sv.x;
+          const sdz = v.z - sv.z;
+          const sDistSq = sdx * sdx + sdz * sdz;
+          if (sDistSq >= 784) continue; // 28m * 28m
+          const sDist = Math.sqrt(sDistSq) || 0.01;
+          const svSpd = Math.hypot(sv.vx, sv.vz);
+          const approaching = svSpd > 1.2
+            ? ((sv.vx * sdx + sv.vz * sdz) / (svSpd * sDist) > 0.15 || sDist < 10)
+            : (sDist < 18 && (Math.sin(sv.yaw) * sdx + Math.cos(sv.yaw) * sdz) / sDist > 0.25);
+          if (approaching && sDist < minSirenDist) {
+            minSirenDist = sDist;
+          }
+        }
+      }
+
+      if (minSirenDist < 28) {
+        ag.sirenYield = (ag.sirenYield || 0) + (1 - (ag.sirenYield || 0)) * Math.min(1, dt * 4.5);
+      } else if (ag.sirenYield > 0) {
+        ag.sirenYield = Math.max(0, ag.sirenYield - dt * 2.5);
+      }
+
+      if (ag.sirenYield > 0.01) {
+        const curbShift = 2.6 * ag.sirenYield;
+        if (ag.axis === 'z') {
+          wpX += ag.dir > 0 ? -curbShift : curbShift;
+        } else {
+          wpZ += ag.dir > 0 ? curbShift : -curbShift;
+        }
+      }
+
+      const blockInfo = distPlayerSq < 95 * 95
+        ? this._isBlockedAhead(v, player, pedestrians)
+        : this._isBlockedAhead(v, player, null);
 
       if ((blockInfo.blockedByPlayer || blockInfo.blockedByPed) && ag.honkCooldown <= 0 && audio) {
         if (Math.hypot(player.x - v.x, player.z - v.z) < 28) {
@@ -271,6 +332,11 @@ export class TrafficManager {
       // Wait politely at red lights or behind moving cars/peds, BUT allow reverse-unstick if jammed into a wall/wreck!
       const blockedByWreck = blockInfo.blockedByWreck;
       const mustStop = (stoppedAtSignal || (blockInfo.blocked && !blockedByWreck)) && ag.reverseTimer <= 0;
+      const desiredSpeed = minSirenDist < 28 ? ag.targetSpeed * 0.25 : ag.targetSpeed;
+
+      const driveOpts = this._driveOpts;
+      driveOpts.mustStop = mustStop;
+      driveOpts.allowReverseUnstick = !mustStop || blockedByWreck;
 
       const controls = computeSmartDriveControls(
         dt,
@@ -278,13 +344,16 @@ export class TrafficManager {
         ag,
         wpX,
         wpZ,
-        ag.targetSpeed,
+        desiredSpeed,
         collisions,
-        {
-          mustStop,
-          allowReverseUnstick: !mustStop || blockedByWreck
-        }
+        driveOpts
       );
+
+      // Brake to a halt while keeping right-curb steering when emergency siren is within 18m
+      if (minSirenDist < 18 && !mustStop && ag.reverseTimer <= 0) {
+        controls.throttle = v.speed > 0.6 ? -1 : 0;
+        controls.handbrake = v.speed > 1.8;
+      }
 
       if (wasReversing && ag.reverseTimer <= 0) {
         this._reacquireNearestLane(ag);
@@ -292,6 +361,91 @@ export class TrafficManager {
 
       v.updatePhysics(dt, controls, collisions, onCrash);
     }
+
+    // Reap old exploded civilian traffic wrecks so allVehicles & VRAM never leak!
+    for (let i = this.allVehicles.length - 1; i >= 0; i--) {
+      const v = this.allVehicles[i];
+      if (!v.exploded) continue;
+      if (v === player.inVehicle || v.driver === player) continue;
+      if (v.missionTag || v.isPolice || v.type === 'ambulance' || v.type === 'firetruck') continue;
+      const distSq = (v.x - player.x) * (v.x - player.x) + (v.z - player.z) * (v.z - player.z);
+      if ((v.wreckAge > 28 && distSq > 55 * 55) || v.wreckAge > 55) {
+        v.dispose();
+        this.allVehicles.splice(i, 1);
+      }
+    }
+
+    // Replenish traffic population when cars are carjacked, exploded, or riders ejected
+    if (this.agents.length < this.targetCount) {
+      this.respawnTimer -= dt;
+      if (this.respawnTimer <= 0) {
+        if (this._spawnReplacementTraffic(player)) {
+          this.respawnTimer = 3.5 + Math.random() * 1.5;
+        } else {
+          this.respawnTimer = 1.5;
+        }
+      }
+    }
+  }
+
+  _spawnReplacementTraffic(player) {
+    const types = ['taxi', 'sedan', 'suv', 'moto', 'taxi', 'sedan', 'pickup', 'suv', 'moto', 'sport'];
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const axis = Math.random() > 0.5 ? 'z' : 'x';
+      const roadIdx = 1 + Math.floor(Math.random() * (ROAD_X.length - 2));
+      const crossIdx = 1 + Math.floor(Math.random() * (ROAD_Z.length - 2));
+      const dir = Math.random() > 0.5 ? 1 : -1;
+      const laneOff = getLaneOffset(roadIdx);
+
+      let x, z, yaw;
+      if (axis === 'z') {
+        x = ROAD_X[roadIdx] + (dir > 0 ? -laneOff : laneOff);
+        z = ROAD_Z[crossIdx] + dir * (16 + Math.random() * 14);
+        yaw = dir > 0 ? 0 : Math.PI;
+      } else {
+        z = ROAD_Z[roadIdx] + (dir > 0 ? laneOff : -laneOff);
+        x = ROAD_X[crossIdx] + dir * (16 + Math.random() * 14);
+        yaw = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      }
+
+      if (Math.hypot(x, z) < 18) continue;
+      const dPlayer = Math.hypot(x - player.x, z - player.z);
+      if (dPlayer < 65 || dPlayer > 145) continue;
+
+      let overlaps = false;
+      for (let i = 0; i < this.allVehicles.length; i++) {
+        const other = this.allVehicles[i];
+        const dx = other.x - x;
+        const dz = other.z - z;
+        if (dx * dx + dz * dz < 144) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+
+      const type = types[Math.floor(Math.random() * types.length)];
+      const v = new Vehicle(this.scene, type, x, z, yaw);
+      v.isTraffic = true;
+      this.allVehicles.push(v);
+      this.agents.push({
+        vehicle: v,
+        axis,
+        roadIdx,
+        dir,
+        targetSpeed: type === 'moto' ? 12.0 : type === 'sport' ? 11.5 : 8.2 + Math.random() * 2.7,
+        turnCooldown: 1.8,
+        honkCooldown: 0,
+        stuckTimer: 0,
+        reverseTimer: 0,
+        reverseSteer: Math.random() > 0.5 ? 0.8 : -0.8,
+        reverseCooldown: 0,
+        keepAvenue: false,
+        sirenYield: 0
+      });
+      return true;
+    }
+    return false;
   }
 
   _findNearestRoad(coord, arr, tol = 4.2) {

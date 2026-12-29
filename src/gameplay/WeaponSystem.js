@@ -83,12 +83,49 @@ export const WEAPONS = {
   }
 };
 
+const DEFAULT_RESERVE_AMMO = {
+  fists: Infinity,
+  pistol: 90,
+  smg: 160,
+  shotgun: 30,
+  fal: 100,
+  molotov: 4
+};
+
+const MAX_RESERVE_AMMO = {
+  fists: Infinity,
+  pistol: 150,
+  smg: 256,
+  shotgun: 48,
+  fal: 160,
+  molotov: 8
+};
+
 const SPARK_GEO = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+const SPARK_MAT_METAL = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.8, 1.9, 0.65) });
+const SPARK_MAT_BLOOD = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.25, 0.25) });
+const SPARK_MAT_CRIT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.8, 0.2) });
+const SPARK_MAT_MELEE = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 2.2, 1.5) });
+const SPARK_MAT_FIRE = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 1.5, 0.2) });
+
+const COL_TRACER_DEFAULT = new THREE.Color(2.6, 2.1, 0.85);
+const COL_TRACER_FAL = new THREE.Color(3.2, 2.4, 0.7);
+const COL_TRACER_DRIVEBY = new THREE.Color(2.9, 2.2, 0.75);
+const COL_TRACER_HOSTILE = new THREE.Color(0xff5a45);
+
 const CASING_GEO = new THREE.CylinderGeometry(0.018, 0.018, 0.065, 6);
 const CASING_BRASS_MAT = new THREE.MeshStandardMaterial({ color: 0xe8c05a, metalness: 0.85, roughness: 0.25 });
 const CASING_SHELL_MAT = new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.5 });
-const FLASH_GEO = new THREE.SphereGeometry(0.28, 8, 8);
-const FLASH_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 2.5, 0.9) });
+const FLASH_GEO = new THREE.SphereGeometry(0.16, 8, 8);
+const FLASH_PLANE_GEO = new THREE.PlaneGeometry(0.56, 0.18);
+const FLASH_MAT = new THREE.MeshBasicMaterial({
+  color: new THREE.Color(3.6, 2.5, 0.85),
+  transparent: true,
+  opacity: 0.95,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  side: THREE.DoubleSide
+});
 
 const MOLOTOV_PROJ_GEO = new THREE.CylinderGeometry(0.055, 0.065, 0.28, 8);
 const MOLOTOV_PROJ_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 1.5, 0.3) });
@@ -107,7 +144,7 @@ export class WeaponSystem {
   constructor(scene) {
     this.scene = scene;
     this.current = WEAPONS.pistol;
-    this.shotgunUnlocked = true;
+    this.shotgunUnlocked = false;
     this.cooldown = 0;
 
     this.ammo = {
@@ -118,7 +155,9 @@ export class WeaponSystem {
       fal: WEAPONS.fal.magSize,
       molotov: WEAPONS.molotov.magSize
     };
+    this.reserveAmmo = { ...DEFAULT_RESERVE_AMMO };
     this.reloading = false;
+    this.reloadingWeaponId = null;
     this.reloadTimer = 0;
 
     this.crosshairBloom = 0;
@@ -133,6 +172,9 @@ export class WeaponSystem {
     this._fireCamPos = new THREE.Vector3();
     this._fireBaseDir = new THREE.Vector3();
     this._fireRayDir = new THREE.Vector3();
+    this._tmpV1 = new THREE.Vector3();
+    this._tmpV2 = new THREE.Vector3();
+    this._tmpV3 = new THREE.Vector3();
     this.aimPoint = new THREE.Vector3();
     this.aimDistance = 40;
     this.aimTargetActor = null;
@@ -141,7 +183,39 @@ export class WeaponSystem {
     this.projectiles = [];
     this.fireZones = [];
 
-    this.muzzleFlash = new THREE.Mesh(FLASH_GEO, FLASH_MAT);
+    // Fixed zero-allocation pools for tracers (24) & impact sparks (32)
+    this._tracerPool = [];
+    this._tracerHead = 0;
+    for (let i = 0; i < 24; i++) {
+      const posArr = new Float32Array(6);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      const mat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      line.visible = false;
+      this.scene.add(line);
+      this._tracerPool.push({ line, posArr, life: 0, maxLife: 0.08, active: false });
+    }
+
+    this._sparkPool = [];
+    this._sparkHead = 0;
+    for (let i = 0; i < 32; i++) {
+      const mesh = new THREE.Mesh(SPARK_GEO, SPARK_MAT_METAL);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this._sparkPool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35, active: false });
+    }
+
+    // 3D Star/Cross HDR Muzzle Flash (replaces plain sphere with crisp directional flash!)
+    this.muzzleFlash = new THREE.Group();
+    const fCore = new THREE.Mesh(FLASH_GEO, FLASH_MAT);
+    const fCross1 = new THREE.Mesh(FLASH_PLANE_GEO, FLASH_MAT);
+    const fCross2 = new THREE.Mesh(FLASH_PLANE_GEO, FLASH_MAT);
+    fCross2.rotation.x = Math.PI / 2;
+    const fCross3 = new THREE.Mesh(FLASH_PLANE_GEO, FLASH_MAT);
+    fCross3.rotation.y = Math.PI / 2;
+    this.muzzleFlash.add(fCore, fCross1, fCross2, fCross3);
     this.muzzleFlash.visible = false;
     this.muzzleFlashTimer = 0;
     this.scene.add(this.muzzleFlash);
@@ -176,13 +250,96 @@ export class WeaponSystem {
     return this.ammo[this.current.id];
   }
 
+  getCurrentReserveAmmo() {
+    if (this.current.id === 'fists') return Infinity;
+    return this.reserveAmmo[this.current.id] ?? 0;
+  }
+
   getCurrentMagSize() {
     return this.current.magSize;
   }
 
   getReloadProgress() {
-    if (!this.reloading || this.current.reloadTime <= 0) return 0;
-    return Math.max(0, Math.min(1, 1 - this.reloadTimer / this.current.reloadTime));
+    const w = this.reloadingWeaponId ? WEAPONS[this.reloadingWeaponId] : this.current;
+    if (!this.reloading || !w || w.reloadTime <= 0) return 0;
+    return Math.max(0, Math.min(1, 1 - this.reloadTimer / w.reloadTime));
+  }
+
+  getSaveState() {
+    return {
+      shotgunUnlocked: this.shotgunUnlocked,
+      currentId: this.current.id,
+      magAmmo: { ...this.ammo },
+      reserveAmmo: {
+        pistol: this.reserveAmmo.pistol,
+        smg: this.reserveAmmo.smg,
+        shotgun: this.reserveAmmo.shotgun,
+        fal: this.reserveAmmo.fal,
+        molotov: this.reserveAmmo.molotov
+      }
+    };
+  }
+
+  restoreSaveState(data, player = null) {
+    if (!data) return;
+    if (typeof data.shotgunUnlocked === 'boolean') {
+      this.shotgunUnlocked = data.shotgunUnlocked;
+    }
+    if (data.magAmmo && typeof data.magAmmo === 'object') {
+      for (const id of Object.keys(this.ammo)) {
+        if (typeof data.magAmmo[id] === 'number' && WEAPONS[id]) {
+          this.ammo[id] = Math.max(0, Math.min(WEAPONS[id].magSize, Math.floor(data.magAmmo[id])));
+        }
+      }
+    }
+    if (data.reserveAmmo && typeof data.reserveAmmo === 'object') {
+      for (const id of Object.keys(this.reserveAmmo)) {
+        if (id === 'fists') {
+          this.reserveAmmo.fists = Infinity;
+        } else if (typeof data.reserveAmmo[id] === 'number' && Number.isFinite(data.reserveAmmo[id])) {
+          this.reserveAmmo[id] = Math.max(0, Math.min(MAX_RESERVE_AMMO[id], Math.floor(data.reserveAmmo[id])));
+        }
+      }
+    }
+    this.reloading = false;
+    this.reloadingWeaponId = null;
+    this.reloadTimer = 0;
+    if (player) player.reloadAnimTimer = 0;
+    if (data.currentId && WEAPONS[data.currentId]) {
+      const targetId = data.currentId === 'shotgun' && !this.shotgunUnlocked ? 'pistol' : data.currentId;
+      this.current = WEAPONS[targetId];
+      if (player) player.setWeaponVisual(targetId);
+    }
+  }
+
+  addAmmoPack(mult = 1.0) {
+    for (const id of Object.keys(this.ammo)) {
+      if (id === 'fists' || !WEAPONS[id]) continue;
+      this.ammo[id] = WEAPONS[id].magSize;
+      const add = Math.round((DEFAULT_RESERVE_AMMO[id] || 0) * 0.65 * mult);
+      const maxRes = MAX_RESERVE_AMMO[id] ?? 0;
+      this.reserveAmmo[id] = Math.min(maxRes, (this.reserveAmmo[id] || 0) + add);
+    }
+    this.reloading = false;
+    this.reloadingWeaponId = null;
+    this.reloadTimer = 0;
+  }
+
+  resetAmmo(player = null) {
+    this.ammo = {
+      fists: 1,
+      pistol: WEAPONS.pistol.magSize,
+      smg: WEAPONS.smg.magSize,
+      shotgun: WEAPONS.shotgun.magSize,
+      fal: WEAPONS.fal.magSize,
+      molotov: WEAPONS.molotov.magSize
+    };
+    this.reserveAmmo = { ...DEFAULT_RESERVE_AMMO };
+    this.reloading = false;
+    this.reloadingWeaponId = null;
+    this.reloadTimer = 0;
+    this.cooldown = 0;
+    if (player) player.reloadAnimTimer = 0;
   }
 
   refillMagazines() {
@@ -191,7 +348,15 @@ export class WeaponSystem {
     this.ammo.shotgun = WEAPONS.shotgun.magSize;
     this.ammo.fal = WEAPONS.fal.magSize;
     this.ammo.molotov = WEAPONS.molotov.magSize;
+    for (const id of Object.keys(DEFAULT_RESERVE_AMMO)) {
+      if (id === 'fists') {
+        this.reserveAmmo.fists = Infinity;
+      } else {
+        this.reserveAmmo[id] = Math.max(this.reserveAmmo[id] || 0, DEFAULT_RESERVE_AMMO[id]);
+      }
+    }
     this.reloading = false;
+    this.reloadingWeaponId = null;
     this.reloadTimer = 0;
     this.cooldown = 0;
     this.crosshairBloom = 0;
@@ -216,9 +381,13 @@ export class WeaponSystem {
     if (this.current.id === weaponId) return;
     this.current = WEAPONS[weaponId];
     this.reloading = false;
+    this.reloadingWeaponId = null;
     this.reloadTimer = 0;
     this.cooldown = 0.14;
-    player.setWeaponVisual(weaponId);
+    if (player) {
+      player.reloadAnimTimer = 0;
+      player.setWeaponVisual(weaponId);
+    }
   }
 
   unlockShotgun(player) {
@@ -229,13 +398,20 @@ export class WeaponSystem {
     this.switchWeapon('shotgun', player);
   }
 
-  startReload(player, audio) {
+  startReload(player, audio, overrideWeaponId = null) {
     if (this.reloading) return false;
-    const id = this.current.id;
-    if (this.ammo[id] >= this.current.magSize) return false;
+    const id = overrideWeaponId || this.current.id;
+    const w = WEAPONS[id];
+    if (!w || w.reloadTime <= 0) return false;
+    if (this.ammo[id] >= w.magSize) return false;
+    if ((this.reserveAmmo[id] ?? 0) <= 0) {
+      audio?.playEmptyClick();
+      return false;
+    }
     this.reloading = true;
-    this.reloadTimer = this.current.reloadTime;
-    if (player) player.reloadAnimTimer = this.current.reloadTime;
+    this.reloadingWeaponId = id;
+    this.reloadTimer = w.reloadTime;
+    if (player) player.reloadAnimTimer = w.reloadTime;
     if (audio) audio.playReload();
     return true;
   }
@@ -368,9 +544,9 @@ export class WeaponSystem {
     }
 
     if (hitActor) {
-      const hitPos = new THREE.Vector3(hitActor.x, hitActor.y + 1.28, hitActor.z);
-      this._spawnSparks(hitPos, new THREE.Color(2.6, 2.2, 1.5), combo.isFinisher ? 8 : 5);
-      if (audio) audio.playImpact(combo.isFinisher ? 11.5 : 7.5);
+      const hitPos = this._tmpV1.set(hitActor.x, hitActor.y + 1.28, hitActor.z);
+      this._spawnSparks(hitPos, SPARK_MAT_MELEE, combo.isFinisher ? 8 : 5);
+      if (audio) audio.playMeleePunch(combo.isFinisher);
       const hitType = hitActor.isPoliceOfficer ? 'police_officer' : 'npc';
       let killed = false;
       if (onHitCallback) {
@@ -391,8 +567,15 @@ export class WeaponSystem {
    * Classic GTA Drive-By Shooting right out the car window or motorcycle handlebars!
    */
   fireDriveBy(vehicle, player, camera, collisions, targetActors, vehicles, audio, onHitCallback) {
-    if (this.cooldown > 0 || !vehicle || vehicle.exploded || !player.alive) return false;
-    this.cooldown = 0.125;
+    if (this.cooldown > 0 || this.reloading || !vehicle || vehicle.exploded || !player.alive) return false;
+    const driveById = this.current.id === 'smg' ? 'smg' : 'pistol';
+    if (this.ammo[driveById] <= 0) {
+      this.startReload(player, audio, driveById);
+      return false;
+    }
+
+    this.ammo[driveById]--;
+    this.cooldown = driveById === 'smg' ? 0.105 : 0.18;
 
     this._fireCamPos.copy(camera.position);
     camera.getWorldDirection(this._fireBaseDir);
@@ -403,7 +586,7 @@ export class WeaponSystem {
     this._fireRayDir.normalize();
 
     const sideOff = vehicle.isMoto ? 0.35 : vehicle.halfW + 0.24;
-    const muzzlePos = new THREE.Vector3(
+    const muzzlePos = this._tmpV1.set(
       vehicle.x + Math.cos(vehicle.yaw) * sideOff,
       vehicle.isMoto ? 1.25 : 1.15,
       vehicle.z - Math.sin(vehicle.yaw) * sideOff
@@ -425,9 +608,12 @@ export class WeaponSystem {
     let hitType = staticHit ? 'world' : 'none';
     let hitTarget = null;
     let isHeadshot = false;
-    let hitPoint = staticHit
-      ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
-      : this._fireCamPos.clone().addScaledVector(this._fireRayDir, range);
+    const hitPoint = this._tmpV2;
+    if (staticHit) {
+      hitPoint.set(staticHit.x, staticHit.y, staticHit.z);
+    } else {
+      hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, range);
+    }
 
     if (targetActors) {
       for (let i = 0; i < targetActors.length; i++) {
@@ -439,7 +625,7 @@ export class WeaponSystem {
           hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
           hitTarget = actor;
           isHeadshot = h.isHeadshot;
-          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, h.dist);
+          hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, h.dist);
         }
       }
     }
@@ -454,22 +640,32 @@ export class WeaponSystem {
           hitType = v.exploded ? 'world' : 'vehicle';
           hitTarget = v.exploded ? null : v;
           isHeadshot = false;
-          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, t);
+          hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, t);
         }
       }
     }
 
-    this._spawnTracer(muzzlePos, hitPoint, new THREE.Color(2.9, 2.2, 0.75));
+    this._spawnTracer(muzzlePos, hitPoint, COL_TRACER_DRIVEBY);
     if (hitType !== 'none') {
       const isFlesh = hitType === 'npc' || hitType === 'police_officer';
-      this._spawnSparks(hitPoint, isFlesh ? new THREE.Color(2.4, 0.25, 0.25) : new THREE.Color(2.8, 1.9, 0.65), 4);
+      this._spawnSparks(hitPoint, isFlesh ? SPARK_MAT_BLOOD : SPARK_MAT_METAL, 4);
+    }
+    if (hitType === 'vehicle' && hitTarget && hitPoint.y < hitTarget.y + 0.82) {
+      hitTarget.punctureTireAt?.(hitPoint.x, hitPoint.z);
+    }
+
+    if (hitType === 'npc' || hitType === 'police_officer') {
+      audio?.playHitmarker?.(isHeadshot);
     }
 
     if (onHitCallback) {
       const dmg = isHeadshot ? 46 : 24;
       onHitCallback(hitType, hitTarget, hitPoint, dmg, isHeadshot, this._fireRayDir.x, this._fireRayDir.z);
     }
-    if (audio) audio.playGunshot(true, 0.92);
+    if (audio) audio.playGunshot(driveById, 0.92);
+    if (this.ammo[driveById] <= 0) {
+      this.startReload(player, audio, driveById);
+    }
     return { fired: true, muzzlePos };
   }
 
@@ -521,7 +717,7 @@ export class WeaponSystem {
         life: 3.5,
         onHitCallback
       });
-      if (audio) audio.playBeep(260, 0.08);
+      if (audio) audio.playEmptyClick();
       if (this.ammo[wId] <= 0) this.startReload(player, audio);
       return { fired: true, recoilPitch: 0.015 };
     }
@@ -547,6 +743,8 @@ export class WeaponSystem {
     this._spawnCasing(muzzlePos, player.yaw, wId === 'shotgun');
 
     let anyActorHit = false;
+    let anyHumanoidHit = false;
+    let anyHumanoidHeadshot = false;
     let anyKill = false;
     let anyCrit = false;
 
@@ -566,9 +764,12 @@ export class WeaponSystem {
       let hitType = staticHit ? 'world' : 'none';
       let hitTarget = null;
       let isHeadshot = false;
-      let hitPoint = staticHit
-        ? new THREE.Vector3(staticHit.x, staticHit.y, staticHit.z)
-        : this._fireCamPos.clone().addScaledVector(this._fireRayDir, range);
+      const hitPoint = this._tmpV2;
+      if (staticHit) {
+        hitPoint.set(staticHit.x, staticHit.y, staticHit.z);
+      } else {
+        hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, range);
+      }
 
       for (let i = 0; i < targetActors.length; i++) {
         const actor = targetActors[i];
@@ -579,7 +780,7 @@ export class WeaponSystem {
           hitType = actor.isPoliceOfficer ? 'police_officer' : 'npc';
           hitTarget = actor;
           isHeadshot = h.isHeadshot;
-          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, h.dist);
+          hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, h.dist);
         }
       }
 
@@ -591,23 +792,50 @@ export class WeaponSystem {
           hitType = v.exploded ? 'world' : 'vehicle';
           hitTarget = v.exploded ? null : v;
           isHeadshot = false;
-          hitPoint = this._fireCamPos.clone().addScaledVector(this._fireRayDir, t);
+          hitPoint.copy(this._fireCamPos).addScaledVector(this._fireRayDir, t);
         }
       }
 
-      const tracerCol = wId === 'fal' ? new THREE.Color(3.2, 2.4, 0.7) : new THREE.Color(2.6, 2.1, 0.85);
+      const tracerCol = wId === 'fal' ? COL_TRACER_FAL : COL_TRACER_DEFAULT;
       this._spawnTracer(muzzlePos, hitPoint, tracerCol);
       if (hitType !== 'none') {
         const isFlesh = hitType === 'npc' || hitType === 'police_officer';
-        const sparkColor = isHeadshot
-          ? new THREE.Color(3.2, 1.8, 0.2)
+        const sparkMat = isHeadshot
+          ? SPARK_MAT_CRIT
           : isFlesh
-            ? new THREE.Color(2.4, 0.25, 0.25)
-            : new THREE.Color(2.8, 1.9, 0.65);
-        this._spawnSparks(hitPoint, sparkColor, pelletCount > 1 ? 3 : 6);
+            ? SPARK_MAT_BLOOD
+            : SPARK_MAT_METAL;
+        this._spawnSparks(hitPoint, sparkMat, pelletCount > 1 ? 3 : 6);
+      }
+      if (hitType === 'vehicle' && hitTarget && hitPoint.y < hitTarget.y + 0.82) {
+        hitTarget.punctureTireAt?.(hitPoint.x, hitPoint.z);
       }
 
-      const finalDmg = isHeadshot ? this.current.damage * 2.0 : this.current.damage;
+      if (hitType === 'npc' || hitType === 'police_officer') {
+        anyHumanoidHit = true;
+        if (isHeadshot) anyHumanoidHeadshot = true;
+      }
+
+      const isCloseShotgunHit =
+        wId === 'shotgun' &&
+        (hitType === 'npc' || hitType === 'police_officer') &&
+        hitTarget &&
+        bestDist <= 9.5;
+      let finalDmg = isHeadshot ? this.current.damage * 2.0 : this.current.damage;
+      if (isCloseShotgunHit) {
+        finalDmg *= 1.18;
+      }
+      let dirX = this._fireRayDir.x;
+      let dirZ = this._fireRayDir.z;
+      let kx = dirX;
+      let kz = dirZ;
+      if (isCloseShotgunHit) {
+        const hLen = Math.hypot(dirX, dirZ) || 1;
+        kx = dirX / hLen;
+        kz = dirZ / hLen;
+        dirX = kx * 1.45;
+        dirZ = kz * 1.45;
+      }
       if (onHitCallback) {
         const res = onHitCallback(
           hitType,
@@ -615,15 +843,39 @@ export class WeaponSystem {
           hitPoint,
           finalDmg,
           isHeadshot,
-          this._fireRayDir.x,
-          this._fireRayDir.z
+          dirX,
+          dirZ
         );
+        if (isCloseShotgunHit) {
+          const proximity = Math.max(0, 1 - bestDist / 9.5);
+          if (res && res.killed && typeof hitTarget._launchRagdoll === 'function') {
+            const blast = 8.4 + proximity * 4.6;
+            hitTarget._launchRagdoll(kx * blast, 2.7 + proximity * 1.5, kz * blast, true);
+          } else if (hitTarget.alive) {
+            hitTarget.hitStaggerTimer = Math.max(hitTarget.hitStaggerTimer || 0, 0.52);
+            const shove = 0.08 + proximity * 0.08;
+            const nx = hitTarget.x + kx * shove;
+            const nz = hitTarget.z + kz * shove;
+            if (collisions) {
+              const cRes = collisions.resolveCircle(nx, nz, hitTarget.radius || 0.45);
+              hitTarget.x = cRes.x;
+              hitTarget.z = cRes.z;
+            } else {
+              hitTarget.x = nx;
+              hitTarget.z = nz;
+            }
+          }
+        }
         if (hitType === 'npc' || hitType === 'police_officer' || hitType === 'vehicle') {
           anyActorHit = true;
           if (isHeadshot) anyCrit = true;
           if (res && res.killed) anyKill = true;
         }
       }
+    }
+
+    if (anyHumanoidHit) {
+      audio?.playHitmarker?.(anyHumanoidHeadshot);
     }
 
     if (anyActorHit) {
@@ -634,7 +886,7 @@ export class WeaponSystem {
 
     if (audio) {
       const vol = wId === 'shotgun' ? 1.4 : wId === 'fal' ? 1.25 : 1.0;
-      audio.playGunshot(wId === 'smg', vol);
+      audio.playGunshot(wId, vol);
     }
 
     if (this.ammo[wId] <= 0) {
@@ -648,9 +900,9 @@ export class WeaponSystem {
     return { fired: true, recoilPitch };
   }
 
-  _detonateMolotov(x, z, actors, vehicles, audio, onHitCallback) {
-    if (audio) audio.playExplosion();
-    this._spawnSparks(new THREE.Vector3(x, 0.6, z), new THREE.Color(3.5, 1.5, 0.2), 14);
+  _detonateMolotov(x, z, actors, vehicles, audio, onHitCallback, player = null) {
+    if (audio) audio.playMolotovBreak();
+    this._spawnSparks(this._tmpV1.set(x, 0.6, z), SPARK_MAT_FIRE, 14);
 
     // Create burning 3D fire zone!
     const g = new THREE.Group();
@@ -698,10 +950,10 @@ export class WeaponSystem {
     });
 
     // Immediate blast damage to actors & vehicles inside radius
-    this._applyFireDamage(x, z, 4.8, 52, actors, vehicles, onHitCallback);
+    this._applyFireDamage(x, z, 4.8, 52, actors, vehicles, onHitCallback, player, 6);
   }
 
-  _applyFireDamage(fx, fz, radius, dmg, actors, vehicles, onHitCallback) {
+  _applyFireDamage(fx, fz, radius, dmg, actors, vehicles, onHitCallback, player = null, playerDmg = 0) {
     const rSq = radius * radius;
     if (actors) {
       for (let i = 0; i < actors.length; i++) {
@@ -711,7 +963,7 @@ export class WeaponSystem {
         const dz = a.z - fz;
         if (dx * dx + dz * dz < rSq && onHitCallback) {
           const hitType = a.isPoliceOfficer ? 'police_officer' : 'npc';
-          const res = onHitCallback(hitType, a, new THREE.Vector3(a.x, 1, a.z), dmg, false);
+          const res = onHitCallback(hitType, a, this._tmpV3.set(a.x, 1, a.z), dmg, false);
           this.hitmarkerTimer = 0.2;
           if (res && res.killed) this.hitmarkerKill = true;
         }
@@ -724,34 +976,126 @@ export class WeaponSystem {
         const dx = v.x - fx;
         const dz = v.z - fz;
         if (dx * dx + dz * dz < (radius + v.halfL) * (radius + v.halfL) && onHitCallback) {
-          onHitCallback('vehicle', v, new THREE.Vector3(v.x, 1, v.z), dmg * 0.85, false);
+          onHitCallback('vehicle', v, this._tmpV3.set(v.x, 1, v.z), dmg * 0.85, false);
         }
+      }
+    }
+    if (player && playerDmg > 0 && player.alive && !player.inVehicle) {
+      const dx = player.x - fx;
+      const dz = player.z - fz;
+      if (dx * dx + dz * dz < rSq) {
+        player.takeDamage(playerDmg);
       }
     }
   }
 
-  fireHostile(shooter, player, audio) {
-    const start = new THREE.Vector3(shooter.x, 1.38, shooter.z);
-    const end = new THREE.Vector3(
+  _segmentIntersectsVehicleOBB(x1, z1, x2, z2, v) {
+    const sinY = Math.sin(v.yaw);
+    const cosY = Math.cos(v.yaw);
+    const dx1 = x1 - v.x;
+    const dz1 = z1 - v.z;
+    const lx1 = dx1 * cosY - dz1 * sinY;
+    const lz1 = dx1 * sinY + dz1 * cosY;
+
+    const dx2 = x2 - v.x;
+    const dz2 = z2 - v.z;
+    const lx2 = dx2 * cosY - dz2 * sinY;
+    const lz2 = dx2 * sinY + dz2 * cosY;
+
+    const dlx = lx2 - lx1;
+    const dlz = lz2 - lz1;
+    let tMin = 0;
+    let tMax = 1;
+
+    if (Math.abs(dlx) < 1e-6) {
+      if (lx1 < -v.halfW || lx1 > v.halfW) return -1;
+    } else {
+      let tx1 = (-v.halfW - lx1) / dlx;
+      let tx2 = (v.halfW - lx1) / dlx;
+      if (tx1 > tx2) {
+        const tmp = tx1;
+        tx1 = tx2;
+        tx2 = tmp;
+      }
+      if (tx1 > tMin) tMin = tx1;
+      if (tx2 < tMax) tMax = tx2;
+      if (tMin > tMax) return -1;
+    }
+
+    if (Math.abs(dlz) < 1e-6) {
+      if (lz1 < -v.halfL || lz1 > v.halfL) return -1;
+    } else {
+      let tz1 = (-v.halfL - lz1) / dlz;
+      let tz2 = (v.halfL - lz1) / dlz;
+      if (tz1 > tz2) {
+        const tmp = tz1;
+        tz1 = tz2;
+        tz2 = tmp;
+      }
+      if (tz1 > tMin) tMin = tz1;
+      if (tz2 < tMax) tMax = tz2;
+      if (tMin > tMax) return -1;
+    }
+
+    return tMin;
+  }
+
+  fireHostile(shooter, player, audio, onVehicleExplode = null, vehicles = null) {
+    const start = this._tmpV1.set(shooter.x, 1.38, shooter.z);
+    const dist = Math.hypot(player.x - shooter.x, player.z - shooter.z);
+    const shotVol = Math.max(0.14, Math.min(0.62, (1 - dist / 95) * 0.65));
+
+    // Real Vehicle Cover Ballistics: check if a car OBB blocks the line of fire to the on-foot player!
+    if (!player.inVehicle && vehicles && vehicles.length > 0) {
+      let coverVeh = null;
+      let bestT = 2;
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        if (v.isMoto) continue;
+        const t = this._segmentIntersectsVehicleOBB(shooter.x, shooter.z, player.x, player.z, v);
+        if (t >= 0 && t < bestT) {
+          const distToPlayer = Math.hypot(v.x - player.x, v.z - player.z);
+          if (player.isCrouching || distToPlayer <= 14) {
+            bestT = t;
+            coverVeh = v;
+          }
+        }
+      }
+      if (coverVeh) {
+        const hitX = shooter.x + (player.x - shooter.x) * bestT;
+        const hitZ = shooter.z + (player.z - shooter.z) * bestT;
+        const hitY = 0.85 + Math.random() * 0.45;
+        const coverHit = this._tmpV2.set(hitX, hitY, hitZ);
+        this._spawnTracer(start, coverHit, COL_TRACER_HOSTILE);
+        if (audio) audio.playGunshot(false, shotVol);
+        this._spawnSparks(coverHit, SPARK_MAT_METAL, 5);
+        if (!coverVeh.exploded) {
+          coverVeh.takeDamage(5, onVehicleExplode ? () => onVehicleExplode(coverVeh) : null);
+        }
+        return false;
+      }
+    }
+
+    const end = this._tmpV2.set(
       player.x + (Math.random() - 0.5) * 1.4,
       player.y + (player.isCrouching ? 0.8 : 1.15) + (Math.random() - 0.5) * 0.5,
       player.z + (Math.random() - 0.5) * 1.4
     );
-    this._spawnTracer(start, end, 0xff5a45);
-    if (audio) audio.playGunshot(false, 0.55);
+    this._spawnTracer(start, end, COL_TRACER_HOSTILE);
+    if (audio) audio.playGunshot(false, shotVol);
 
-    const dist = Math.hypot(player.x - shooter.x, player.z - shooter.z);
     let hitChance = dist < 18 ? 0.56 : 0.36;
     if (player.dodgeTimer > 0) hitChance = 0.0;
     else if (player.isCrouching) hitChance *= 0.65;
 
     if (Math.random() < hitChance) {
       if (player.inVehicle) {
-        player.inVehicle.takeDamage(9);
+        const veh = player.inVehicle;
+        veh.takeDamage(9, onVehicleExplode ? () => onVehicleExplode(veh) : null);
       } else {
         player.takeDamage(shooter.isPoliceOfficer ? 9 : 11);
       }
-      this._spawnSparks(end, new THREE.Color(2.4, 0.25, 0.25), 4);
+      this._spawnSparks(end, SPARK_MAT_BLOOD, 4);
       return true;
     }
     return false;
@@ -787,37 +1131,43 @@ export class WeaponSystem {
     });
   }
 
-  _spawnTracer(start, end, colorHex) {
-    const geo = new THREE.BufferGeometry().setFromPoints([start, end]);
-    const mat = new THREE.LineBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.9
-    });
-    const line = new THREE.Line(geo, mat);
-    this.scene.add(line);
-    this.effects.push({ kind: 'line', mesh: line, life: 0.08, maxLife: 0.08 });
+  _spawnTracer(start, end, colorVal) {
+    const slot = this._tracerPool[this._tracerHead];
+    this._tracerHead = (this._tracerHead + 1) % this._tracerPool.length;
+    slot.posArr[0] = start.x;
+    slot.posArr[1] = start.y;
+    slot.posArr[2] = start.z;
+    slot.posArr[3] = end.x;
+    slot.posArr[4] = end.y;
+    slot.posArr[5] = end.z;
+    slot.line.geometry.attributes.position.needsUpdate = true;
+    slot.line.material.color.set(colorVal);
+    slot.line.material.opacity = 0.9;
+    slot.line.visible = true;
+    slot.life = 0.08;
+    slot.maxLife = 0.08;
+    slot.active = true;
   }
 
-  _spawnSparks(pos, colorHex, count = 6) {
+  _spawnSparks(pos, materialOrColor, count = 6) {
+    const mat = materialOrColor && materialOrColor.isMaterial ? materialOrColor : SPARK_MAT_METAL;
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
-      const m = new THREE.Mesh(SPARK_GEO, mat);
-      m.position.copy(pos);
-      this.scene.add(m);
-      this.effects.push({
-        kind: 'spark',
-        mesh: m,
-        vx: (Math.random() - 0.5) * 9,
-        vy: 1.5 + Math.random() * 5,
-        vz: (Math.random() - 0.5) * 9,
-        life: 0.28 + Math.random() * 0.15,
-        maxLife: 0.4
-      });
+      const slot = this._sparkPool[this._sparkHead];
+      this._sparkHead = (this._sparkHead + 1) % this._sparkPool.length;
+      slot.mesh.material = mat;
+      slot.mesh.position.copy(pos);
+      slot.mesh.scale.setScalar(1);
+      slot.mesh.visible = true;
+      slot.vx = (Math.random() - 0.5) * 9;
+      slot.vy = 1.5 + Math.random() * 5;
+      slot.vz = (Math.random() - 0.5) * 9;
+      slot.life = 0.28 + Math.random() * 0.15;
+      slot.maxLife = 0.4;
+      slot.active = true;
     }
   }
 
-  update(dt, collisions = null, actors = null, vehicles = null, audio = null) {
+  update(dt, collisions = null, actors = null, vehicles = null, audio = null, player = null) {
     if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
     if (this.crosshairBloom > 0) this.crosshairBloom = Math.max(0, this.crosshairBloom - dt * 2.8);
     if (this.hitmarkerTimer > 0) this.hitmarkerTimer = Math.max(0, this.hitmarkerTimer - dt);
@@ -825,9 +1175,18 @@ export class WeaponSystem {
     if (this.reloading) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
+        const reloadId = this.reloadingWeaponId || this.current.id;
         this.reloading = false;
+        this.reloadingWeaponId = null;
         this.reloadTimer = 0;
-        this.ammo[this.current.id] = this.current.magSize;
+        if (WEAPONS[reloadId]) {
+          const need = WEAPONS[reloadId].magSize - this.ammo[reloadId];
+          const take = Math.min(need, this.reserveAmmo[reloadId] ?? 0);
+          this.ammo[reloadId] += take;
+          if (Number.isFinite(this.reserveAmmo[reloadId])) {
+            this.reserveAmmo[reloadId] -= take;
+          }
+        }
       }
     }
 
@@ -852,7 +1211,7 @@ export class WeaponSystem {
       if (p.y <= 0.25 || hitWall || p.life <= 0) {
         this.scene.remove(p.mesh);
         this.projectiles.splice(i, 1);
-        this._detonateMolotov(p.x, p.z, actors, vehicles, audio, p.onHitCallback);
+        this._detonateMolotov(p.x, p.z, actors, vehicles, audio, p.onHitCallback, player);
       }
     }
 
@@ -874,6 +1233,13 @@ export class WeaponSystem {
       for (let j = 0; j < f.flames.length; j++) {
         f.flames[j].scale.y = (0.7 + Math.sin(now + j * 1.7) * 0.35) * fade;
       }
+      if (player && player.alive && !player.inVehicle) {
+        const pdx = player.x - f.x;
+        const pdz = player.z - f.z;
+        if (pdx * pdx + pdz * pdz < f.radius * f.radius) {
+          player.takeDamage(10 * dt);
+        }
+      }
       f.tickTimer -= dt;
       if (f.tickTimer <= 0) {
         f.tickTimer = 0.42;
@@ -881,34 +1247,55 @@ export class WeaponSystem {
       }
     }
 
-    // Update tracers, sparks & ejected brass casings
+    // Update pooled tracers (zero GC!)
+    for (let i = 0; i < this._tracerPool.length; i++) {
+      const t = this._tracerPool[i];
+      if (!t.active) continue;
+      t.life -= dt;
+      if (t.life <= 0) {
+        t.active = false;
+        t.line.visible = false;
+      } else {
+        t.line.material.opacity = (t.life / t.maxLife) * 0.9;
+      }
+    }
+
+    // Update pooled sparks (zero GC!)
+    for (let i = 0; i < this._sparkPool.length; i++) {
+      const s = this._sparkPool[i];
+      if (!s.active) continue;
+      s.life -= dt;
+      if (s.life <= 0) {
+        s.active = false;
+        s.mesh.visible = false;
+      } else {
+        s.vy -= 18 * dt;
+        s.mesh.position.x += s.vx * dt;
+        s.mesh.position.y += s.vy * dt;
+        s.mesh.position.z += s.vz * dt;
+        s.mesh.scale.setScalar(Math.max(0.15, s.life / s.maxLife));
+      }
+    }
+
+    // Update ejected brass casings
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const e = this.effects[i];
       e.life -= dt;
       if (e.life <= 0) {
         this.scene.remove(e.mesh);
-        if (e.kind === 'line') e.mesh.geometry.dispose();
-        if (e.kind !== 'casing') e.mesh.material.dispose();
         this.effects.splice(i, 1);
       } else {
-        if (e.kind !== 'casing') {
-          e.mesh.material.opacity = e.life / e.maxLife;
-        }
-        if (e.kind === 'spark' || e.kind === 'casing') {
-          e.vy -= 18 * dt;
-          e.mesh.position.x += e.vx * dt;
-          e.mesh.position.y += e.vy * dt;
-          e.mesh.position.z += e.vz * dt;
-          if (e.kind === 'casing') {
-            e.mesh.rotation.x += dt * 16;
-            e.mesh.rotation.z += dt * 12;
-            if (e.mesh.position.y < 0.32) {
-              e.mesh.position.y = 0.32;
-              e.vy = Math.abs(e.vy) * 0.32;
-              e.vx *= 0.65;
-              e.vz *= 0.65;
-            }
-          }
+        e.vy -= 18 * dt;
+        e.mesh.position.x += e.vx * dt;
+        e.mesh.position.y += e.vy * dt;
+        e.mesh.position.z += e.vz * dt;
+        e.mesh.rotation.x += dt * 16;
+        e.mesh.rotation.z += dt * 12;
+        if (e.mesh.position.y < 0.32) {
+          e.mesh.position.y = 0.32;
+          e.vy = Math.abs(e.vy) * 0.32;
+          e.vx *= 0.65;
+          e.vz *= 0.65;
         }
       }
     }

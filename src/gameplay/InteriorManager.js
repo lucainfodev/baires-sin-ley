@@ -44,8 +44,8 @@ export const VENUES = [
     floorStyle: 'concrete',
     actions: [
       { key: 'Digit1', label: '[1] Escopeta Recortada 12/70 ($4.500 · Tecla 3)', cost: 4500, type: 'unlock_shotgun' },
-      { key: 'Digit2', label: '[2] Chaleco Táctico Pesado ($1.500 · Chaleco 100%)', cost: 1500, type: 'armor', value: 100 },
-      { key: 'Digit3', label: '[3] Soborno Policial ($2.000 · Borrar Estrellas)', cost: 2000, type: 'clear_wanted' },
+      { key: 'Digit2', label: '[2] Comprar Munición Completa ($1.200 ARS)', cost: 1200, type: 'buy_ammo' },
+      { key: 'Digit3', label: '[3] Soborno FPF ($2.000 · Borrar Estrellas)', cost: 2000, type: 'clear_wanted' },
       { key: 'KeyG', label: '[G] ASALTAR CAJA (Robo a Mano Armada · +$$ / 2★ FPF)', cost: 0, type: 'rob_shop' }
     ]
   },
@@ -101,8 +101,53 @@ export const VENUES = [
     owned: false,
     price: 25000,
     rentPerCycle: 1500,
+    rentPerMin: 1500,
     accentHex: 0x5cd67d,
     wallHex: 0x343a46,
+    floorStyle: 'parquet',
+    actions: [
+      { key: 'Digit1', label: '[1] Descansar y Guardar Partida (Gratis · Salud 100%)', cost: 0, type: 'save_rest' },
+      { key: 'Digit2', label: '[2] Cambiar Ropa / Campera Porteña (Gratis)', cost: 0, type: 'cycle_outfit' },
+      { key: 'Digit3', label: '[3] Cobrar Renta Acumulada', cost: 0, type: 'collect_rent' }
+    ]
+  },
+  {
+    id: 'bar_santelmo',
+    kind: 'property',
+    name: 'BAR EL FAROLITO · SAN TELMO (PROPIEDAD)',
+    mapColor: '#f0a642',
+    mapIcon: 'H',
+    doorX: -68,
+    doorZ: 164,
+    exitYaw: Math.PI,
+    owned: false,
+    price: 65000,
+    rentPerCycle: 1400,
+    rentPerMin: 1400,
+    accentHex: 0xf0a642,
+    wallHex: 0x3b2a22,
+    floorStyle: 'warm_tile',
+    actions: [
+      { key: 'Digit1', label: '[1] Descansar y Guardar Partida (Gratis · Salud 100%)', cost: 0, type: 'save_rest' },
+      { key: 'Digit2', label: '[2] Cambiar Ropa / Campera Porteña (Gratis)', cost: 0, type: 'cycle_outfit' },
+      { key: 'Digit3', label: '[3] Cobrar Renta Acumulada', cost: 0, type: 'collect_rent' }
+    ]
+  },
+  {
+    id: 'quinta_belgrano',
+    kind: 'property',
+    name: 'QUINTA LOS ROBLES · BELGRANO (PROPIEDAD)',
+    mapColor: '#66d9a8',
+    mapIcon: 'H',
+    doorX: -102,
+    doorZ: -312,
+    exitYaw: 0,
+    owned: false,
+    price: 180000,
+    rentPerCycle: 3200,
+    rentPerMin: 3200,
+    accentHex: 0x66d9a8,
+    wallHex: 0x2d3834,
     floorStyle: 'parquet',
     actions: [
       { key: 'Digit1', label: '[1] Descansar y Guardar Partida (Gratis · Salud 100%)', cost: 0, type: 'save_rest' },
@@ -206,16 +251,20 @@ export class InteriorManager {
     this.activeVenue = null;
     this.roomGroup = null;
     this.doorMarkers = [];
+    this.interiorObstacles = [];
 
     // Animated indoor props (ceiling fans, fire glow, clerk idle)
     this.animFans = [];
     this.animFireLight = null;
     this.animClerk = null;
     this.animTime = 0;
+    this.robPanicTimer = 0;
 
     this.pendingRent = 0;
     this.rentTimer = 0;
     this.toastTimer = 0;
+    this.onRentReady = null;
+    this._lastNotifiedRent = 0;
 
     this._buildOutdoorDoorMarkers();
   }
@@ -272,6 +321,33 @@ export class InteriorManager {
     }
   }
 
+  getSaveState() {
+    return {
+      ownedProperties: this.getOwnedPropertyIds(),
+      pendingRent: this.pendingRent
+    };
+  }
+
+  restoreSaveState(data) {
+    if (!data) return;
+    if (Array.isArray(data.ownedProperties)) {
+      this.restoreOwnedProperties(data.ownedProperties);
+    }
+    if (typeof data.pendingRent === 'number' && Number.isFinite(data.pendingRent)) {
+      this.pendingRent = Math.max(0, Math.min(80000, data.pendingRent));
+      this._lastNotifiedRent = this.pendingRent;
+    }
+  }
+
+  _addObstacle(lx, lz, halfW, halfD) {
+    this.interiorObstacles.push({
+      x: ROOM_OX + lx,
+      z: ROOM_OZ + lz,
+      hw: halfW,
+      hd: halfD
+    });
+  }
+
   findNearbyDoor(player) {
     if (this.activeVenue || player.inVehicle) return null;
     for (let i = 0; i < this.venues.length; i++) {
@@ -292,9 +368,10 @@ export class InteriorManager {
         player.money -= venue.price;
         venue.owned = true;
         this.audio.playMissionComplete();
+        const rentAmt = venue.rentPerMin || venue.rentPerCycle || 0;
         this.hud.showSubtitle(
           'INMOBILIARIA PORTEÑA:',
-          `¡Compraste ${venue.name}! Genera $${venue.rentPerCycle}/45s de renta y podés guardar tu partida adentro.`
+          `¡Compraste ${venue.name}! Genera $${rentAmt.toLocaleString('es-AR')}/min de renta y podés guardar tu partida adentro.`
         );
         this.toastTimer = 5.0;
         this.enterVenue(venue, player);
@@ -479,6 +556,8 @@ export class InteriorManager {
       this._buildPizzeriaInterior(g, woodMat, darkWoodMat, metalMat, chromeMat);
     } else if (venue.id === 'taller_oficina') {
       this._buildTallerOfficeInterior(g, woodMat, darkWoodMat, metalMat, chromeMat);
+    } else if (venue.id === 'bar_santelmo') {
+      this._buildBarFarolitoInterior(g, woodMat, darkWoodMat, metalMat, chromeMat);
     } else {
       this._buildSanTelmoDeptoInterior(g, woodMat, darkWoodMat, metalMat, chromeMat);
     }
@@ -488,6 +567,9 @@ export class InteriorManager {
   }
 
   _buildKioscoInterior(g, woodMat, metalMat, chromeMat) {
+    this._addObstacle(-0.4, -2.0, 3.4, 0.5);
+    this._addObstacle(-5.45, 0.6, 0.38, 2.2);
+    this._addObstacle(5.45, 0.6, 0.38, 2.2);
     this._addCeilingFan(g, 0, 3.65, 0.5, metalMat);
     this._addClerkNPC(g, -0.4, -3.15, 0x2a5485);
 
@@ -578,6 +660,9 @@ export class InteriorManager {
   }
 
   _buildArmeriaInterior(g, woodMat, metalMat, chromeMat) {
+    this._addObstacle(0, -2.0, 3.6, 0.55);
+    this._addObstacle(-4.6, -2.4, 0.75, 1.3);
+    this._addObstacle(4.6, -2.25, 0.75, 1.25);
     this._addClerkNPC(g, 0, -3.2, 0x262930);
 
     // Heavy armored counter + iron security cage bars!
@@ -643,7 +728,7 @@ export class InteriorManager {
       new THREE.MeshBasicMaterial({
         map: makeWallPosterTexture(
           'EL FIERRO · CATÁLOGO',
-          ['ESCOPETA 12/70 ...... $4500', 'CHALECO TÁCTICO ..... $1500', 'LIMPIAR ESTRELLAS ... $2000'],
+          ['ESCOPETA 12/70 ...... $4500', 'MUNICIÓN COMPLETA ... $1200', 'SOBORNO FPF ......... $2000'],
           '#160a0a',
           '#ff6666',
           '#ff4040'
@@ -656,6 +741,11 @@ export class InteriorManager {
   }
 
   _buildPizzeriaInterior(g, woodMat, darkWoodMat, metalMat, chromeMat) {
+    this._addObstacle(1.2, -2.0, 3.4, 0.5);
+    this._addObstacle(-4.3, -3.5, 1.45, 1.45);
+    this._addObstacle(-3.8, 1.4, 1.05, 1.72);
+    this._addObstacle(3.8, 0.5, 0.7, 0.7);
+    this._addObstacle(3.8, 2.9, 0.7, 0.7);
     this._addCeilingFan(g, 0, 3.65, 0.6, darkWoodMat);
     this._addClerkNPC(g, 1.2, -3.2, 0xe8e4d8);
 
@@ -754,6 +844,12 @@ export class InteriorManager {
   }
 
   _buildTallerOfficeInterior(g, woodMat, darkWoodMat, metalMat, chromeMat) {
+    this._addObstacle(-0.6, -3.5, 1.45, 0.6);
+    this._addObstacle(1.5, -3.65, 0.52, 0.48);
+    this._addObstacle(-4.6, -2.5, 0.65, 1.45);
+    this._addObstacle(-4.4, 1.6, 0.58, 1.42);
+    this._addObstacle(4.2, -2.5, 0.92, 1.22);
+    this._addObstacle(4.4, 1.6, 0.74, 0.42);
     this._addCeilingFan(g, 0, 3.65, 0, metalMat);
 
     // Metal desk + CRT PC monitor + Heavy Safe + Leather Sofa + Cot + Stacked Tires + Corkboard
@@ -815,7 +911,52 @@ export class InteriorManager {
     g.add(board);
   }
 
+  _buildBarFarolitoInterior(g, woodMat, darkWoodMat, metalMat, chromeMat) {
+    this._addObstacle(0.8, -2.6, 3.0, 0.5);
+    this._addObstacle(-4.2, 0.8, 0.85, 1.45);
+    this._addObstacle(4.2, 1.2, 0.78, 0.44);
+    this._addObstacle(-4.2, -3.5, 0.75, 0.75);
+    this._addCeilingFan(g, 0, 3.65, 0.4, darkWoodMat);
+
+    // Classic San Telmo bodegón bar counter + bottles + safe + wardrobe + lounge booth
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(6.0, 1.08, 0.95), woodMat);
+    bar.position.set(0.8, 0.82, -2.6);
+    const tap = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.55, 10), chromeMat);
+    tap.position.set(2.0, 1.62, -2.6);
+    const safe = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.15, 0.85), metalMat);
+    safe.position.set(-4.2, 0.85, -3.5);
+    const sofa = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.85, 1.05),
+      new THREE.MeshStandardMaterial({ color: 0x5e2121, roughness: 0.65 })
+    );
+    sofa.position.set(-4.2, 0.7, 0.8);
+    sofa.rotation.y = Math.PI / 2;
+    const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.3, 0.75), darkWoodMat);
+    wardrobe.position.set(4.2, 1.43, 1.2);
+    const sign = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.8, 1.55),
+      new THREE.MeshBasicMaterial({
+        map: makeWallPosterTexture(
+          'BAR EL FAROLITO · SAN TELMO',
+          ['[1] GUARDAR Y DESCANSAR', '[2] CAMBIAR CAMPERA', '[3] COBRAR RENTA'],
+          '#1f120b',
+          '#f5c85c',
+          '#e09f3e'
+        )
+      })
+    );
+    sign.position.set(0.8, 2.55, -4.82);
+    g.add(bar, tap, safe, sofa, wardrobe, sign);
+  }
+
   _buildSanTelmoDeptoInterior(g, woodMat, darkWoodMat, metalMat, chromeMat) {
+    this._addObstacle(-4.4, 0.6, 0.58, 1.42);
+    this._addObstacle(-2.2, 0.6, 0.72, 0.45);
+    this._addObstacle(-1.6, -3.9, 1.02, 0.4);
+    this._addObstacle(-4.6, -4.2, 0.92, 0.3);
+    this._addObstacle(3.8, -2.5, 1.15, 1.3);
+    this._addObstacle(1.2, -4.1, 0.48, 0.42);
+    this._addObstacle(4.5, 1.8, 0.78, 0.44);
     this._addCeilingFan(g, 0, 3.65, 0.2, darkWoodMat);
 
     // Woven living room rug
@@ -890,18 +1031,72 @@ export class InteriorManager {
       }
     });
     this.roomGroup = null;
+    this.interiorObstacles = [];
     this.animFans = [];
     this.animFireLight = null;
     this.animClerk = null;
   }
 
+  _clampPlayerInside(player) {
+    const minX = ROOM_OX - ROOM_HALF_W + 0.85;
+    const maxX = ROOM_OX + ROOM_HALF_W - 0.85;
+    const minZ = ROOM_OZ - ROOM_HALF_D + 0.95;
+    const maxZ = ROOM_OZ + ROOM_HALF_D - 0.7;
+
+    player.x = Math.max(minX, Math.min(maxX, player.x));
+    player.z = Math.max(minZ, Math.min(maxZ, player.z));
+    if (this.activeVenue && this.activeVenue.kind !== 'property' && player.z < ROOM_OZ - 0.95) {
+      player.z = ROOM_OZ - 0.95;
+    }
+
+    // Resolve player circle against interior furniture AABBs
+    const r = 0.42;
+    for (let i = 0; i < this.interiorObstacles.length; i++) {
+      const ob = this.interiorObstacles[i];
+      const cx = Math.max(ob.x - ob.hw, Math.min(player.x, ob.x + ob.hw));
+      const cz = Math.max(ob.z - ob.hd, Math.min(player.z, ob.z + ob.hd));
+      const dx = player.x - cx;
+      const dz = player.z - cz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < r * r) {
+        if (distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const push = r - dist;
+          player.x += (dx / dist) * push;
+          player.z += (dz / dist) * push;
+        } else {
+          // Center inside AABB: push out along shallowest axis
+          const penX = ob.hw + r - Math.abs(player.x - ob.x);
+          const penZ = ob.hd + r - Math.abs(player.z - ob.z);
+          if (penX < penZ) {
+            player.x += player.x >= ob.x ? penX : -penX;
+          } else {
+            player.z += player.z >= ob.z ? penZ : -penZ;
+          }
+        }
+      }
+    }
+
+    player.x = Math.max(minX, Math.min(maxX, player.x));
+    player.z = Math.max(minZ, Math.min(maxZ, player.z));
+    player.mesh.position.set(player.x, player.y, player.z);
+  }
+
   update(dt, player, input, hooks) {
-    const rentRate = this.venues.reduce((sum, v) => sum + (v.owned && v.rentPerCycle ? v.rentPerCycle : 0), 0);
+    const rentRate = this.venues.reduce(
+      (sum, v) => sum + (v.owned ? v.rentPerMin || v.rentPerCycle || 0 : 0),
+      0
+    );
     if (rentRate > 0) {
       this.rentTimer += dt;
-      if (this.rentTimer >= 45) {
+      if (this.rentTimer >= 60) {
         this.rentTimer = 0;
-        this.pendingRent = Math.min(25000, this.pendingRent + rentRate);
+        const prevRent = this.pendingRent;
+        this.pendingRent = Math.min(80000, this.pendingRent + rentRate);
+        if (this.pendingRent >= 2500 && (prevRent < 2500 || this.pendingRent - this._lastNotifiedRent >= 2500)) {
+          this._lastNotifiedRent = this.pendingRent;
+          this.onRentReady?.(this.pendingRent);
+        }
       }
     }
 
@@ -933,18 +1128,8 @@ export class InteriorManager {
       }
     }
 
-    // Room bounds clamping
-    const minX = ROOM_OX - ROOM_HALF_W + 0.85;
-    const maxX = ROOM_OX + ROOM_HALF_W - 0.85;
-    const minZ = ROOM_OZ - ROOM_HALF_D + 0.95;
-    const maxZ = ROOM_OZ + ROOM_HALF_D - 0.7;
-
-    player.x = Math.max(minX, Math.min(maxX, player.x));
-    player.z = Math.max(minZ, Math.min(maxZ, player.z));
-    if (this.activeVenue.kind !== 'property' && player.z < ROOM_OZ - 0.95) {
-      player.z = ROOM_OZ - 0.95;
-    }
-    player.mesh.position.set(player.x, player.y, player.z);
+    // Room bounds + furniture AABB clamping
+    this._clampPlayerInside(player);
 
     const distExit = Math.hypot(player.x - ROOM_OX, player.z - (ROOM_OZ + ROOM_HALF_D - 0.88));
     if (distExit < 1.6 && (input.wasPressed('KeyF') || input.wasPressed('KeyE'))) {
@@ -986,17 +1171,34 @@ export class InteriorManager {
       if (hooks.onUnlockShotgun) hooks.onUnlockShotgun();
       this.audio.playMissionComplete();
       this.hud.showSubtitle('EL FIERRO:', '¡Escopeta 12/70 comprada! Seleccionala con la tecla 3.');
+    } else if (act.type === 'buy_ammo') {
+      player.money -= act.cost;
+      if (hooks && hooks.onBuyAmmo) hooks.onBuyAmmo();
+      this.audio.playPickup();
+      this.hud.showSubtitle('EL FIERRO:', '¡Munición completa recargada para todo tu arsenal!');
     } else if (act.type === 'clear_wanted') {
       player.money -= act.cost;
       this.police.clearWanted();
       this.audio.playMissionComplete();
-      this.hud.showSubtitle('EL FIERRO:', 'Llamado hecho. La Federal borró tus estrellas de búsqueda.');
+      this.hud.showSubtitle('EL FIERRO:', 'Llamado hecho. La FPF borró tus estrellas de búsqueda.');
     } else if (act.type === 'save_rest') {
       player.health = player.maxHealth;
-      this.police.clearWanted();
+      const minStars = this.police.minMissionStars || 0;
+      if (minStars > 0) {
+        this.police.wantedStars = minStars;
+        this.police.isEvading = false;
+        this.police.bustedProgress = 0;
+      } else {
+        this.police.clearWanted();
+      }
       if (hooks.onSaveGame) hooks.onSaveGame();
       this.audio.playMissionComplete();
-      this.hud.showSubtitle('REFUGIO:', '¡Partida guardada! Salud al 100% y búsqueda en 0 estrellas.');
+      this.hud.showSubtitle(
+        'REFUGIO:',
+        minStars > 0
+          ? '¡Partida guardada! Salud al 100%. La FPF mantiene la búsqueda por la misión activa.'
+          : '¡Partida guardada! Salud al 100% y búsqueda en 0 estrellas.'
+      );
     } else if (act.type === 'cycle_outfit') {
       const lookName = hooks.onCycleOutfit ? hooks.onCycleOutfit() : 'Nuevo look';
       this.audio.playPickup();
@@ -1022,11 +1224,12 @@ export class InteriorManager {
     } else if (act.type === 'collect_rent') {
       if (this.pendingRent <= 0) {
         this.audio.playBeep(300, 0.12);
-        this.hud.showSubtitle('CAJA FUERTE:', 'Todavía no hay renta acumulada. Comprá el Depto en San Telmo ($25.000) para generar ingresos.');
+        this.hud.showSubtitle('CAJA FUERTE:', 'Todavía no hay renta acumulada. Comprá propiedades en San Telmo o Belgrano para generar ingresos.');
       } else {
         const amt = this.pendingRent;
         player.money += amt;
         this.pendingRent = 0;
+        this._lastNotifiedRent = 0;
         this.audio.playMissionComplete();
         this.hud.showSubtitle('CAJA FUERTE:', `¡Cobraste $${amt.toLocaleString('es-AR')} ARS de renta!`);
       }

@@ -1,7 +1,7 @@
 import { LANDMARKS } from '../world/CityBuilder.js';
 
 /**
- * 6 chained complex multi-stage noir missions in sober Rioplatense Spanish (v3.0),
+ * 9 chained multi-stage noir & street-racing missions in sober Rioplatense Spanish,
  * spanning Microcentro, Puerto, San Telmo, Zona Residencial (Belgrano), and Campo (Estancia La Pampa).
  */
 export const MISSIONS_DATA = [
@@ -234,7 +234,159 @@ export const MISSIONS_DATA = [
     dialogueComplete: [
       {
         speaker: 'EL RUSO:',
-        text: '¡HISTÓRICO! $200.000 limpios y la ciudad a tus pies. Ya sos el dueño de Baires y La Pampa.'
+        text: '¡HISTÓRICO! $200.000 limpios y la ciudad a tus pies. Ahora arrancan las picadas clandestinas por la guita grande.'
+      }
+    ]
+  },
+  {
+    id: 7,
+    type: 'race',
+    title: 'PICADA EN LA 9 DE JULIO',
+    reward: 65000,
+    startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
+    timeLimit: 95,
+    requireMoto: false,
+    playerVehicle: { type: 'sport', x: LANDMARKS.GARAGE.x + 10, z: LANDMARKS.GARAGE.z + 18, yaw: Math.PI / 2, color: 0xe6a119, tuned: true },
+    startLine: { x: 0, z: 152, yaw: Math.PI },
+    rivals: [
+      { type: 'sport', offsetX: -4.2, offsetZ: -6.0, color: 0xc8222d, speedFactor: 0.74 },
+      { type: 'sport', offsetX: 4.2, offsetZ: -6.0, color: 0x1e6bd6, speedFactor: 0.69 }
+    ],
+    checkpoints: [
+      { x: 0, z: 80 },
+      { x: 80, z: 0 },
+      { x: 0, z: -80 },
+      { x: -80, z: -152 },
+      { x: -152, z: -80 },
+      { x: -152, z: 80 },
+      { x: -80, z: 152 },
+      { x: 0, z: 152 }
+    ],
+    dialogueStart: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Los pibes del Microcentro armaron una picada ilegal por la 9 de Julio. Te dejé un Deportivo Tuned afuera.'
+      },
+      {
+        speaker: 'EL RUSO:',
+        text: 'Andá hasta la largada en Av. 9 de Julio Sur y ganales a los 2 rivales pasando por todos los checkpoints.'
+      }
+    ],
+    dialogueRaceGo: [
+      {
+        speaker: 'LARGADOR:',
+        text: '¡LARGARON! Ocho checkpoints por el Centro y San Telmo. ¡Usá el Nitro (SHIFT) en las rectas!'
+      }
+    ],
+    dialogueComplete: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Los dejaste mirando el escape! $65.000 limpios de apuesta. Próxima parada: motos en el Puerto.'
+      }
+    ]
+  },
+  {
+    id: 8,
+    type: 'race',
+    title: 'MOTO-GP CLANDESTINO',
+    reward: 90000,
+    startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
+    timeLimit: 115,
+    requireMoto: true,
+    playerVehicle: { type: 'moto', x: LANDMARKS.GARAGE.x + 11, z: LANDMARKS.GARAGE.z + 16, yaw: 0, color: 0xd92638, tuned: true },
+    startLine: { x: -152, z: 152, yaw: Math.PI / 2 },
+    rivals: [
+      { type: 'moto', offsetX: 6.0, offsetZ: -3.2, color: 0x1e9e5a, speedFactor: 0.76 },
+      { type: 'moto', offsetX: 6.0, offsetZ: 3.2, color: 0xf08c1a, speedFactor: 0.71 }
+    ],
+    checkpoints: [
+      { x: -80, z: 152 },
+      { x: 152, z: 152 },
+      { x: 224, z: 80 },
+      { x: 224, z: -80 },
+      { x: 152, z: -224 },
+      { x: 0, z: -296 },
+      { x: -152, z: -296 },
+      { x: -224, z: -152 },
+      { x: -152, z: 80 }
+    ],
+    dialogueStart: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Esta noche se corre el Moto-GP clandestino: Boedo, Costanera del Puerto, Retiro y Belgrano a fondo.'
+      },
+      {
+        speaker: 'EL RUSO:',
+        text: 'Agarrá la Moto 150cc preparada acá afuera y presentate en la largada de Boedo Sur. Solo motos.'
+      }
+    ],
+    dialogueRaceGo: [
+      {
+        speaker: 'LARGADOR:',
+        text: '¡A FONDO! 9 checkpoints a pura curva. Cuidá los choques porque si volás de la moto perdés la punta.'
+      }
+    ],
+    dialogueComplete: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡Imparable en dos ruedas! $90.000 más. Te ganaste el pase a la Copa Sin Ley: ciudad y campo.'
+      }
+    ]
+  },
+  {
+    id: 9,
+    type: 'race',
+    title: 'GRAN PREMIO DE BAIRES',
+    reward: 250000,
+    startMarker: { x: LANDMARKS.GARAGE.x, z: LANDMARKS.GARAGE.z + 14 },
+    timeLimit: 150,
+    requireMoto: false,
+    policeAtCp: 5,
+    playerVehicle: { type: 'sport', x: LANDMARKS.GARAGE.x + 10, z: LANDMARKS.GARAGE.z + 18, yaw: Math.PI / 2, color: 0x161c26, tuned: true },
+    startLine: { x: 0, z: 152, yaw: Math.PI / 2 },
+    rivals: [
+      { type: 'sport', offsetX: 6.5, offsetZ: -4.0, color: 0xd92b2b, speedFactor: 0.78 },
+      { type: 'sport', offsetX: 6.5, offsetZ: 4.0, color: 0x2673e6, speedFactor: 0.74 },
+      { type: 'suv', offsetX: 13.0, offsetZ: 0, color: 0x2b3b30, speedFactor: 0.72 }
+    ],
+    checkpoints: [
+      { x: 80, z: 152 },
+      { x: 224, z: 80 },
+      { x: 224, z: -152 },
+      { x: 80, z: -296 },
+      { x: -152, z: -368 },
+      { x: -368, z: -296 },
+      { x: -368, z: -80 },
+      { x: -368, z: 152 },
+      { x: -152, z: 152 },
+      { x: 0, z: 80 }
+    ],
+    dialogueStart: [
+      {
+        speaker: 'EL RUSO:',
+        text: 'Llegó la Copa Sin Ley: el Gran Premio ilegal que cruza Puerto, Belgrano, el Campo Pampeano y vuelve a la 9 de Julio.'
+      },
+      {
+        speaker: 'EL RUSO:',
+        text: 'Hay $250.000 para el ganador y 3 rivales pesados. Ojo que la FPF tiene pinchada la frecuencia y va a salir a cortar la carrera.'
+      }
+    ],
+    dialogueRaceGo: [
+      {
+        speaker: 'LARGADOR:',
+        text: '¡COPA SIN LEY EN MARCHA! 10 checkpoints por toda Buenos Aires y La Pampa. ¡El primero en la 9 de Julio se lleva todo!'
+      }
+    ],
+    dialoguePoliceRaid: [
+      {
+        speaker: 'RADIO FPF:',
+        text: 'Atención móviles FPF: carrera clandestina detectada rumbo a Belgrano y Ruta Oeste. Intercepten a los corredores.'
+      }
+    ],
+    dialogueComplete: [
+      {
+        speaker: 'EL RUSO:',
+        text: '¡CAMPEÓN DE LA COPA SIN LEY! $250.000 limpios. Ya sos leyenda absoluta en las calles de Buenos Aires.'
       }
     ]
   }

@@ -18,6 +18,11 @@ export class HUD {
 
     this.gameMinutes = 22 * 60 + 45;
     this.radioBannerTimer = 0;
+    this.subtitleTimer = 0;
+    this._minimapAccum = 0.05;
+    this._minimapRange = 220;
+    this._cachedRoutes = [];
+    this._cachedPrimaryDist = null;
     this.showFps = false;
     this._fpsFrames = 0;
     this._fpsAccum = 0;
@@ -64,8 +69,8 @@ export class HUD {
             <span class="hud-mission-timer" id="hud-mission-timer"></span>
           </div>
         </div>
-        <div class="hud-controls-hint">
-          <b>WASD</b> Mover · <b>SHIFT</b> Correr/Nitro · <b>CTRL</b> Agacharse · <b>C</b> Esquivar · <b>CLICK DER</b> Apuntar · <b>R</b> Recargar/Radio · <b>F/E</b> Auto/Entrar
+        <div class="hud-controls-hint" id="hud-controls-hint">
+          <b>WASD</b> Mover · <b>SHIFT</b> Correr · <b>CTRL</b> Agacharse · <b>C</b> Rodar · <b>Click Der</b> Apuntar · <b>V</b> Golpe · <b>F</b> Subir
         </div>
       </div>
 
@@ -90,10 +95,25 @@ export class HUD {
             <div class="hud-bar-track"><div class="hud-bar-fill armor" id="hud-armor-fill" style="width:50%"></div></div>
             <span class="hud-bar-val" id="hud-armor-val">50</span>
           </div>
+          <div class="hud-bar-row" id="hud-stamina-row" style="opacity:0;max-height:0;margin-top:-5px;overflow:hidden;transition:opacity 0.22s ease,max-height 0.22s ease,margin-top 0.22s ease;">
+            <span class="hud-bar-label" style="font-size:10px;letter-spacing:1px;color:#a8c6d8;">ENERGÍA</span>
+            <div class="hud-bar-track" style="height:6px;"><div class="hud-bar-fill" id="hud-stamina-fill" style="width:100%;background:linear-gradient(90deg,#f2c14e 0%,#52e5ff 100%);"></div></div>
+            <span class="hud-bar-val" id="hud-stamina-val" style="font-size:11px;color:#a8c6d8;">100</span>
+          </div>
         </div>
         <div class="hud-weapon-box">
-          <span class="hud-weapon-name" id="hud-weapon-name">PISTOLA 9MM</span>
-          <span class="hud-weapon-ammo">[1 / 2]</span>
+          <div class="hud-weapon-top">
+            <span class="hud-weapon-name" id="hud-weapon-name">PISTOLA 9MM</span>
+            <span class="hud-weapon-ammo">[1 / 2]</span>
+          </div>
+          <div class="hud-weapon-strip" id="hud-weapon-strip">
+            <span class="w-slot" data-w="fists">0</span>
+            <span class="w-slot" data-w="pistol">1</span>
+            <span class="w-slot" data-w="smg">2</span>
+            <span class="w-slot" data-w="shotgun">3</span>
+            <span class="w-slot" data-w="fal">4</span>
+            <span class="w-slot" data-w="molotov">5</span>
+          </div>
         </div>
         <div class="hud-wanted" id="hud-wanted">
           <span class="wanted-star">★</span>
@@ -110,12 +130,71 @@ export class HUD {
       </div>
 
       <div class="hud-vehicle-panel" id="hud-veh-panel">
-        <div class="hud-veh-name" id="hud-veh-name">TAXI PORTEÑO</div>
-        <div class="hud-veh-speed"><span id="hud-veh-kmh" style="font-size:26px;color:#fff">0</span> <span>KM/H</span></div>
-        <div class="hud-veh-bar-label">CARROCERÍA</div>
-        <div class="hud-veh-hp-track"><div class="hud-veh-hp-fill" id="hud-veh-hp"></div></div>
-        <div class="hud-veh-bar-label">NITRO (SHIFT)</div>
-        <div class="hud-veh-hp-track"><div class="hud-veh-nitro-fill" id="hud-veh-nitro"></div></div>
+        <div class="hud-tacho-wrap">
+          <svg class="hud-tacho-svg" viewBox="0 0 200 200" width="184" height="184" aria-hidden="true">
+            <defs>
+              <radialGradient id="tachoFaceGrad" cx="50%" cy="46%" r="54%">
+                <stop offset="0%" stop-color="#18202c"/>
+                <stop offset="72%" stop-color="#0a0e15"/>
+                <stop offset="100%" stop-color="#05070b"/>
+              </radialGradient>
+              <linearGradient id="tachoRimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#6c7a8e"/>
+                <stop offset="50%" stop-color="#222a36"/>
+                <stop offset="100%" stop-color="#536073"/>
+              </linearGradient>
+            </defs>
+            <circle cx="100" cy="100" r="95" fill="url(#tachoFaceGrad)" stroke="url(#tachoRimGrad)" stroke-width="5"/>
+            <circle cx="100" cy="100" r="88" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+            <!-- Background track arc (-130deg to +130deg) -->
+            <path d="M 38.7 151.4 A 80 80 0 1 1 161.3 151.4" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="6" stroke-linecap="round"/>
+            <!-- Redline zone arc (5.8 to 7.0 x1000 RPM) -->
+            <path d="M 164.6 52.8 A 80 80 0 0 1 161.3 151.4" fill="none" stroke="#ff2e2e" stroke-width="6.5" stroke-linecap="round" opacity="0.92"/>
+            <!-- Major tick marks 0..7 -->
+            <g class="tacho-ticks" stroke="#d8e4f5" stroke-width="2.2" stroke-linecap="round">
+              <line x1="38.7" y1="151.4" x2="47.9" y2="143.7"/>
+              <line x1="22.0" y1="117.8" x2="33.7" y2="115.1"/>
+              <line x1="27.9" y1="65.3" x2="38.7" y2="70.5"/>
+              <line x1="65.3" y1="27.9" x2="70.5" y2="38.7"/>
+              <line x1="117.8" y1="22.0" x2="115.1" y2="33.7"/>
+              <line x1="162.5" y1="50.0" x2="153.1" y2="57.5"/>
+              <line x1="178.0" y1="100.0" x2="166.0" y2="100.0" stroke="#ff4a4a"/>
+              <line x1="161.3" y1="151.4" x2="152.1" y2="143.7" stroke="#ff2e2e"/>
+            </g>
+            <!-- RPM Numbers 0..7 -->
+            <g class="tacho-nums" fill="#c8d6ea" font-family="Bebas Neue, Arial, sans-serif" font-size="16" text-anchor="middle">
+              <text x="54" y="142">0</text>
+              <text x="41" y="114">1</text>
+              <text x="46" y="77">2</text>
+              <text x="74" y="49">3</text>
+              <text x="112" y="45">4</text>
+              <text x="145" y="65">5</text>
+              <text x="157" y="105" fill="#ff5555">6</text>
+              <text x="145" y="141" fill="#ff2e2e">7</text>
+            </g>
+            <text x="100" y="67" fill="#6f839c" font-family="Barlow Condensed, Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.2" text-anchor="middle">×1000 RPM</text>
+          </svg>
+          <div class="hud-shift-led" id="hud-shift-led"></div>
+          <div class="hud-tacho-needle" id="hud-tacho-needle"></div>
+          <div class="hud-tacho-cap"></div>
+          <div class="hud-tacho-lcd">
+            <span class="hud-veh-gear" id="hud-veh-gear">N</span>
+            <div class="hud-veh-speed"><span id="hud-veh-kmh">0</span><small>KM/H</small></div>
+          </div>
+        </div>
+        <div class="hud-veh-meta">
+          <div class="hud-veh-name" id="hud-veh-name">TAXI PORTEÑO</div>
+          <div class="hud-veh-bars-row">
+            <div class="hud-veh-bar-col">
+              <div class="hud-veh-bar-label">CHAPA</div>
+              <div class="hud-veh-hp-track"><div class="hud-veh-hp-fill" id="hud-veh-hp"></div></div>
+            </div>
+            <div class="hud-veh-bar-col">
+              <div class="hud-veh-bar-label">NITRO</div>
+              <div class="hud-veh-hp-track"><div class="hud-veh-nitro-fill" id="hud-veh-nitro"></div></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="hud-crosshair" id="hud-crosshair">
@@ -159,12 +238,20 @@ export class HUD {
     this.elHpVal = this.wrapper.querySelector('#hud-hp-val');
     this.elArmorFill = this.wrapper.querySelector('#hud-armor-fill');
     this.elArmorVal = this.wrapper.querySelector('#hud-armor-val');
+    this.elStaminaRow = this.wrapper.querySelector('#hud-stamina-row');
+    this.elStaminaFill = this.wrapper.querySelector('#hud-stamina-fill');
+    this.elStaminaVal = this.wrapper.querySelector('#hud-stamina-val');
     this.elWeaponName = this.wrapper.querySelector('#hud-weapon-name');
     this.elWeaponAmmo = this.wrapper.querySelector('.hud-weapon-ammo');
+    this.elWeaponSlots = Array.from(this.wrapper.querySelectorAll('#hud-weapon-strip .w-slot'));
+    this.elControlsHint = this.wrapper.querySelector('#hud-controls-hint');
     this.elStars = Array.from(this.wrapper.querySelectorAll('.wanted-star'));
     this.elVehPanel = this.wrapper.querySelector('#hud-veh-panel');
     this.elVehName = this.wrapper.querySelector('#hud-veh-name');
+    this.elVehGear = this.wrapper.querySelector('#hud-veh-gear');
     this.elVehKmh = this.wrapper.querySelector('#hud-veh-kmh');
+    this.elTachoNeedle = this.wrapper.querySelector('#hud-tacho-needle');
+    this.elShiftLed = this.wrapper.querySelector('#hud-shift-led');
     this.elVehHp = this.wrapper.querySelector('#hud-veh-hp');
     this.elVehNitro = this.wrapper.querySelector('#hud-veh-nitro');
     this.elCrosshair = this.wrapper.querySelector('#hud-crosshair');
@@ -254,12 +341,14 @@ export class HUD {
     this.radioBannerTimer = 2.8;
   }
 
-  showSubtitle(speaker, text) {
+  showSubtitle(speaker, text, duration = 5.5) {
     this.elSubtitle.innerHTML = `<span class="speaker">${speaker}</span>${text}`;
     this.elSubtitle.classList.add('visible');
+    this.subtitleTimer = duration;
   }
 
   hideSubtitle() {
+    this.subtitleTimer = 0;
     this.elSubtitle.classList.remove('visible');
   }
 
@@ -289,7 +378,8 @@ export class HUD {
       npcManager,
       nearbyVehicle,
       atmosphereLabel,
-      muted
+      muted,
+      customGpsPin
     } = state;
 
     // Optional live FPS + Zone Chunk Streaming telemetry
@@ -312,8 +402,19 @@ export class HUD {
       }
     }
 
-    // Clock & Money
-    this.gameMinutes = (this.gameMinutes + dt * 0.8) % (24 * 60);
+    if (this.subtitleTimer > 0) {
+      this.subtitleTimer -= dt;
+      if (this.subtitleTimer <= 0) {
+        this.elSubtitle.classList.remove('visible');
+      }
+    }
+
+    // Clock synced with Engine.cyclePhase (0.0 = 19:00 Atardecer -> 0.5 = 01:00 Noche -> 0.88 = 05:33 Madrugada)
+    if (typeof state.cyclePhase === 'number') {
+      this.gameMinutes = (19 * 60 + state.cyclePhase * 12 * 60) % (24 * 60);
+    } else {
+      this.gameMinutes = (this.gameMinutes + dt * 0.8) % (24 * 60);
+    }
     const hh = String(Math.floor(this.gameMinutes / 60)).padStart(2, '0');
     const mm = String(Math.floor(this.gameMinutes % 60)).padStart(2, '0');
     this._setTextIfChanged('clock', this.elClock, `${hh}:${mm}`);
@@ -333,14 +434,60 @@ export class HUD {
       this.elArmorVal.textContent = String(ar);
     }
 
+    // Compact Stamina Bar (dirty-checked, auto-hides when >= 99)
+    const stam = Math.round(player.stamina ?? 100);
+    const stamMax = player.maxStamina || 100;
+    const stamExhausted = !!player.staminaExhausted;
+    const stamVisible = stam < 99;
+    if (this._cache.stamVis !== stamVisible) {
+      this._cache.stamVis = stamVisible;
+      this.elStaminaRow.style.opacity = stamVisible ? '1' : '0';
+      this.elStaminaRow.style.maxHeight = stamVisible ? '14px' : '0';
+      this.elStaminaRow.style.marginTop = stamVisible ? '0' : '-5px';
+    }
+    if (this._cache.stam !== stam) {
+      this._cache.stam = stam;
+      this.elStaminaFill.style.width = `${Math.max(0, Math.min(100, (stam / stamMax) * 100))}%`;
+      this.elStaminaVal.textContent = String(stam);
+    }
+    if (this._cache.stamEx !== stamExhausted) {
+      this._cache.stamEx = stamExhausted;
+      this.elStaminaFill.style.background = stamExhausted
+        ? 'linear-gradient(90deg, #b83824 0%, #e06a2b 100%)'
+        : 'linear-gradient(90deg, #f2c14e 0%, #52e5ff 100%)';
+    }
+
     this.elDamage.style.opacity = String(player.damageFlash * 0.85);
     this._setTextIfChanged('weapon', this.elWeaponName, weapon.current.name);
+    const resAmmo = weapon.getCurrentReserveAmmo ? weapon.getCurrentReserveAmmo() : weapon.getCurrentMagSize();
     const ammoText = weapon.current.isMelee
-      ? 'GOLPE [CLICK / V]  [0-5]'
+      ? 'GOLPE [CLICK / V]'
       : weapon.reloading
         ? 'RECARGANDO...'
-        : `${weapon.getCurrentAmmo()} / ${weapon.getCurrentMagSize()}  [0-5]`;
+        : `${weapon.getCurrentAmmo()} / ${Number.isFinite(resAmmo) ? resAmmo : '∞'}`;
     this._setTextIfChanged('wKeys', this.elWeaponAmmo, ammoText);
+
+    // Compact Weapon Strip (0-5) — dirty-checked
+    const wStripKey = `${weapon.current.id}_${weapon.shotgunUnlocked ? 1 : 0}`;
+    if (this._cache.wStrip !== wStripKey) {
+      this._cache.wStrip = wStripKey;
+      for (let i = 0; i < this.elWeaponSlots.length; i++) {
+        const slot = this.elWeaponSlots[i];
+        const wId = slot.dataset.w;
+        slot.classList.toggle('active', wId === weapon.current.id);
+        slot.classList.toggle('locked', wId === 'shotgun' && !weapon.shotgunUnlocked);
+      }
+    }
+
+    // Contextual Controls Hint (on-foot vs vehicle) — dirty-checked
+    const ctrlMode = player.inVehicle ? 'veh' : 'foot';
+    if (this._cache.ctrlMode !== ctrlMode) {
+      this._cache.ctrlMode = ctrlMode;
+      this.elControlsHint.innerHTML =
+        ctrlMode === 'veh'
+          ? '<b>WASD</b> Conducir · <b>SPACE</b> Freno mano · <b>SHIFT</b> Nitro · <b>H</b> Bocina/Sirena · <b>T</b> Servicio · <b>R</b> Radio · <b>F</b> Bajar/Saltar'
+          : '<b>WASD</b> Mover · <b>SHIFT</b> Correr · <b>CTRL</b> Agacharse · <b>C</b> Rodar · <b>Click Der</b> Apuntar · <b>V</b> Golpe · <b>F</b> Subir';
+    }
 
     const isUnderground = !!(subway && subway.isUnderground);
     const showReticle = !!player.isAiming && !player.inVehicle && !player.vehicleAnim && player.alive && !interiors.isIndoors() && !isUnderground && !police.arrestSequence;
@@ -430,17 +577,48 @@ export class HUD {
       }
     }
 
-    // Compute real street-following GPS routes for active waypoints
-    const routes = [];
-    let primaryDist = null;
-    for (let i = 0; i < activeWaypoints.length; i++) {
-      const wp = activeWaypoints[i];
-      const r = this.gps.computeRoute(player.x, player.z, wp.x, wp.z);
-      routes.push({ wp, points: r.points.slice() });
-      if (primaryDist === null || r.distanceMeters < primaryDist) {
-        primaryDist = r.distanceMeters;
-      }
+    // Smooth dynamic minimap zoom (220m at rest -> 310m at high speed)
+    const speedKmh = player.inVehicle ? Math.abs(player.inVehicle.speed) * 3.6 : 0;
+    const targetRange = 220 + Math.min(1, speedKmh / 110) * 90;
+    this._minimapRange += (targetRange - this._minimapRange) * Math.min(1, dt * 3.2);
+
+    // Custom GPS Pin when no mission/service is active
+    const useCustomPin = !!(customGpsPin && !taxiInfo && missionManager.state !== 'active');
+    if (useCustomPin) {
+      activeWaypoints = [
+        ...activeWaypoints,
+        { x: customGpsPin.x, z: customGpsPin.z, color: '#38f0ff', isCustomPin: true }
+      ];
     }
+
+    // Compute real street-following GPS routes & redraw 2D Minimap at 20 Hz (cuts HUD CPU by 66%!)
+    this._minimapAccum += dt;
+    const shouldUpdateMap = this._minimapAccum >= 0.05;
+    if (shouldUpdateMap) {
+      this._minimapAccum = 0;
+      const routes = [];
+      let primaryDist = null;
+      let customPinDist = null;
+      for (let i = 0; i < activeWaypoints.length; i++) {
+        const wp = activeWaypoints[i];
+        if (wp.isNext) {
+          routes.push({ wp, points: [] });
+          continue;
+        }
+        const r = this.gps.computeRoute(player.x, player.z, wp.x, wp.z);
+        routes.push({ wp, points: r.points.slice() });
+        if (wp.isCustomPin) {
+          customPinDist = r.distanceMeters;
+        } else if (primaryDist === null || r.distanceMeters < primaryDist) {
+          primaryDist = r.distanceMeters;
+        }
+      }
+      this._cachedRoutes = routes;
+      this._cachedPrimaryDist = customPinDist !== null ? customPinDist : primaryDist;
+    }
+
+    const routes = this._cachedRoutes;
+    const primaryDist = this._cachedPrimaryDist;
 
     if (primaryDist !== null) {
       this._setTextIfChanged('mDist', this.elMissionDist, `GPS: ${primaryDist} m`);
@@ -469,10 +647,65 @@ export class HUD {
       const vName = v.tuned ? `${v.spec.name} [TUNED]` : v.spec.name;
       this._setTextIfChanged('vName', this.elVehName, vName);
       this._setTextIfChanged('vKmh', this.elVehKmh, String(Math.round(Math.abs(v.speed) * 3.6)));
-      const hpPct = Math.max(0, (v.hp / v.maxHp) * 100);
-      this.elVehHp.style.width = `${hpPct}%`;
-      this.elVehHp.style.background = v.isOnFire ? '#ff3b3b' : hpPct > 45 ? '#5cd67d' : hpPct > 22 ? '#f2c14e' : '#e84545';
-      this.elVehNitro.style.width = `${v.nitro}%`;
+
+      // 5-Gear + RPM Tachometer (reads Vehicle.gear / Vehicle.rpm when present, with smooth fallback)
+      let gearLabel = 'N';
+      let rpmNorm = 0.12;
+      if (v.gear !== undefined && v.gear !== null) {
+        gearLabel = v.gear === -1 || v.gear === 'R' ? 'R' : (v.gear === 0 || v.gear === 'N' ? 'N' : String(v.gear));
+      } else if (v.speed < -0.5) {
+        gearLabel = 'R';
+      } else if (Math.abs(v.speed) >= 0.4) {
+        const topSpd = (v.spec.maxSpeed || 24) * (v.tuned ? 1.15 : 1);
+        const ratio = Math.min(1, Math.abs(v.speed) / topSpd);
+        gearLabel = ratio < 0.18 ? '1' : ratio < 0.36 ? '2' : ratio < 0.56 ? '3' : ratio < 0.78 ? '4' : '5';
+      }
+      if (typeof v.rpm === 'number' && Number.isFinite(v.rpm)) {
+        rpmNorm = Math.max(0.06, Math.min(1, v.rpm));
+      } else if (gearLabel === 'N') {
+        rpmNorm = 0.12;
+      } else if (gearLabel === 'R') {
+        rpmNorm = Math.min(0.92, 0.2 + Math.abs(v.speed) / 14);
+      } else {
+        const gNum = Number(gearLabel) || 1;
+        const bands = [0, 0.18, 0.36, 0.56, 0.78, 1.04];
+        const topSpd = (v.spec.maxSpeed || 24) * (v.tuned ? 1.15 : 1);
+        const ratio = Math.min(1.04, Math.abs(v.speed) / topSpd);
+        const lo = bands[gNum - 1];
+        const hi = bands[gNum];
+        rpmNorm = Math.max(0.22, Math.min(0.98, 0.24 + ((ratio - lo) / Math.max(0.05, hi - lo)) * 0.74));
+      }
+
+      this._setTextIfChanged('vGear', this.elVehGear, gearLabel);
+      // Sweep analog tachometer needle smoothly from -130deg (0 RPM) to +130deg (7000 RPM redline)
+      const needleDeg = Math.round((-130 + rpmNorm * 260) * 2) * 0.5;
+      if (this._cache.vNeedleDeg !== needleDeg) {
+        this._cache.vNeedleDeg = needleDeg;
+        this.elTachoNeedle.style.transform = `rotate(${needleDeg}deg)`;
+      }
+      const rpmZone = rpmNorm > 0.9 ? 'redline' : rpmNorm > 0.76 ? 'amber' : 'normal';
+      if (this._cache.vRpmZone !== rpmZone) {
+        this._cache.vRpmZone = rpmZone;
+        this.elShiftLed.classList.toggle('amber', rpmZone === 'amber');
+        this.elShiftLed.classList.toggle('redline', rpmZone === 'redline');
+        this.elVehGear.classList.toggle('redline', rpmZone === 'redline');
+      }
+
+      const hpPct = Math.round(Math.max(0, (v.hp / v.maxHp) * 100));
+      if (this._cache.vHpPct !== hpPct) {
+        this._cache.vHpPct = hpPct;
+        this.elVehHp.style.width = `${hpPct}%`;
+      }
+      const hpCol = v.isOnFire ? '#ff3b3b' : hpPct > 45 ? '#5cd67d' : hpPct > 22 ? '#f2c14e' : '#e84545';
+      if (this._cache.vHpCol !== hpCol) {
+        this._cache.vHpCol = hpCol;
+        this.elVehHp.style.background = hpCol;
+      }
+      const nitroPct = Math.round(v.nitro);
+      if (this._cache.vNitroPct !== nitroPct) {
+        this._cache.vNitroPct = nitroPct;
+        this.elVehNitro.style.width = `${nitroPct}%`;
+      }
 
       if (v.isOnFire && !v.exploded) {
         this._setTextIfChanged('interact', this.elInteract, '¡VEHÍCULO EN LLAMAS! BAJÁ YA [F / E]');
@@ -481,10 +714,19 @@ export class HUD {
         this._setTextIfChanged('interact', this.elInteract, garagePrompt);
         this.elInteract.classList.add('visible');
       } else if (v.type === 'firetruck') {
-        this._setTextIfChanged('interact', this.elInteract, '[CLICK IZQ] DISPARAR CAÑÓN DE AGUA (BOMBEROS)');
+        const fPrompt = !activities.serviceMode && missionManager.state !== 'active'
+          ? '[T] MODO BOMBERO (100) · [CLICK IZQ] CAÑÓN DE AGUA · [H] SIRENA'
+          : '[CLICK IZQ] CAÑÓN DE AGUA · [H] SIRENA';
+        this._setTextIfChanged('interact', this.elInteract, fPrompt);
         this.elInteract.classList.add('visible');
-      } else if (v.type === 'taxi' && !activities.taxiActive && missionManager.state !== 'active') {
+      } else if (v.type === 'taxi' && !activities.serviceMode && missionManager.state !== 'active') {
         this._setTextIfChanged('interact', this.elInteract, '[T] INICIAR MODO TAXISTA');
+        this.elInteract.classList.add('visible');
+      } else if (v.isPolice && !activities.serviceMode && missionManager.state !== 'active') {
+        this._setTextIfChanged('interact', this.elInteract, '[T] MODO VIGILANTE (FPF) · [H] SIRENA');
+        this.elInteract.classList.add('visible');
+      } else if (v.type === 'ambulance' && !activities.serviceMode && missionManager.state !== 'active') {
+        this._setTextIfChanged('interact', this.elInteract, '[T] MODO PARAMÉDICO (SAME 107) · [H] SIRENA');
         this.elInteract.classList.add('visible');
       } else {
         this.elInteract.classList.remove('visible');
@@ -509,7 +751,7 @@ export class HUD {
       }
     }
 
-    if (!interiors.isIndoors()) {
+    if (shouldUpdateMap && !interiors.isIndoors()) {
       this._renderMinimap(player, vehicles, npcManager, police, routes, interiors.venues, subway);
     }
   }
@@ -520,7 +762,7 @@ export class HUD {
     const h = this.minimapCanvas.height;
     const md = this.minimapData;
     const span = md.worldMax - md.worldMin;
-    const viewRange = 220;
+    const viewRange = this._minimapRange;
     const pxPerMeter = w / viewRange;
 
     ctx.fillStyle = '#091522';
@@ -576,12 +818,12 @@ export class HUD {
       }
     }
 
-    // Real Street-Following GPS Polyline!
+    // Real Street-Following GPS Polyline + Waypoints (Next Race Checkpoint Ring + Custom GPS Diamond)
     for (let rIdx = 0; rIdx < routes.length; rIdx++) {
       const { wp, points } = routes[rIdx];
       if (points.length >= 2) {
         ctx.strokeStyle = wp.color;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = wp.isCustomPin ? 2.6 : 3;
         ctx.lineJoin = 'round';
         ctx.beginPath();
         ctx.moveTo(worldToMiniX(points[0].x), worldToMiniY(points[0].z));
@@ -595,13 +837,42 @@ export class HUD {
       const ty = worldToMiniY(wp.z);
       const clampedX = Math.max(8, Math.min(w - 8, tx));
       const clampedY = Math.max(8, Math.min(h - 8, ty));
-      ctx.fillStyle = wp.color;
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(clampedX, clampedY, 5.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+
+      if (wp.isNext) {
+        ctx.save();
+        ctx.globalAlpha = 0.65;
+        ctx.fillStyle = 'rgba(255, 224, 102, 0.22)';
+        ctx.strokeStyle = wp.color || '#ffe066';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(clampedX, clampedY, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (wp.isCustomPin) {
+        ctx.save();
+        ctx.translate(clampedX, clampedY);
+        ctx.fillStyle = '#38f0ff';
+        ctx.strokeStyle = '#061018';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.5);
+        ctx.lineTo(6.5, 0);
+        ctx.lineTo(0, 6.5);
+        ctx.lineTo(-6.5, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = wp.color;
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(clampedX, clampedY, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     // Vehicles on radar

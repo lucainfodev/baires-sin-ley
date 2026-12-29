@@ -24,6 +24,30 @@ export function getLaneOffset(index) {
   return index === AVENUE_IDX ? 9.5 : 4.0;
 }
 
+/**
+ * Exact surface ground height at world (x, z) (zero allocations):
+ * - Paved asphalt roads: 0.04 (flush with road surface)
+ * - Rural Campo Pampeano grass blocks: 0.08
+ * - Urban / Belgrano / Puerto sidewalks & Pier: 0.28
+ * - Indoors / Subte (x > 400 or z > 400): 0.28
+ */
+export function getGroundHeight(x, z) {
+  if (x > 400 || z > 400) return 0.28;
+  // Puerto Pier deck extends east past WORLD_MAX
+  if (x > WORLD_MAX && z >= 36 && z <= 52) return 0.28;
+
+  for (let i = 0; i < ROAD_X.length; i++) {
+    if (Math.abs(x - ROAD_X[i]) < getRoadHalfWidth(i)) return 0.04;
+  }
+  for (let j = 0; j < ROAD_Z.length; j++) {
+    if (Math.abs(z - ROAD_Z[j]) < getRoadHalfWidth(j)) return 0.04;
+  }
+
+  // Rural Campo Pampeano western columns (x < -296)
+  if (x < -296) return 0.08;
+  return 0.28;
+}
+
 export function isSignalIntersection(ri, rj) {
   // Traffic lights on urban & residential intersections (not rural campo edges or Obelisco center)
   if (ri < 2 || ri > 9 || rj < 2 || rj > 9) return false;
@@ -64,6 +88,13 @@ export const LANDMARKS = {
   HOSPITAL: { x: -116, z: 116, spawnX: -116, spawnZ: 138, label: 'Hospital Porteño (SAME)' },
   COMISARIA: { x: 116, z: -188, spawnX: 116, spawnZ: -166, label: 'Comisaría 1ª (FPF)' }
 };
+
+export const STUNT_RAMPS = [
+  { id: 'darsena', name: 'SALTO DÁRSENA SUR', x: 224, z: 10, yaw: 0, width: 4.4, length: 9.0, height: 2.2 },
+  { id: 'nueve_julio', name: 'SALTO AV. 9 DE JULIO', x: 6, z: 108, yaw: Math.PI, width: 4.4, length: 9.0, height: 2.1 },
+  { id: 'campo', name: 'SALTO CAMPO PAMPEANO', x: -368, z: -120, yaw: 0, width: 4.8, length: 9.5, height: 2.3 },
+  { id: 'costanera', name: 'SALTO COSTANERA NORTE', x: 224, z: -120, yaw: 0, width: 4.4, length: 9.0, height: 2.2 }
+];
 
 export function getDistrictName(x, z) {
   if (x < -368 || (x < -296 && (z < -296 || z > 152))) return 'CAMPO PAMPEANO · RUTA OESTE';
@@ -111,6 +142,8 @@ export class CityBuilder {
     this.currentZoneZ = -99;
     this.streamLoadRadius = 1;
     this.streamUnloadRadius = 2;
+    this._activeLightSources = [];
+    this._landmarkLights = [];
 
     this.minimapData = {
       worldMin: WORLD_MIN,
@@ -146,6 +179,26 @@ export class CityBuilder {
       total: ZONE_GRID * ZONE_GRID,
       zoneLabel: `${Math.max(0, this.currentZoneX)},${Math.max(0, this.currentZoneZ)}`
     };
+  }
+
+  /**
+   * Returns lightweight light descriptors from all currently loaded chunks
+   * so Engine.js can bind them to a fixed PointLight pool (zero shader recompile freezes!).
+   */
+  getActiveLightSources() {
+    const out = this._activeLightSources;
+    out.length = 0;
+    for (let i = 0; i < this._landmarkLights.length; i++) {
+      out.push(this._landmarkLights[i]);
+    }
+    for (const zone of this.loadedZones.values()) {
+      const ls = zone.lightSources;
+      if (!ls) continue;
+      for (let i = 0; i < ls.length; i++) {
+        out.push(ls[i]);
+      }
+    }
+    return out;
   }
 
   _seededRand(seed) {
@@ -189,6 +242,7 @@ export class CityBuilder {
     this._buildGroundAndRoads();
     this._buildWaterAndQuay();
     this._buildObelisco();
+    this._buildStuntRamps();
     this._buildSlantedRain();
 
     this.forceLoadAround(0, 0);
@@ -303,12 +357,21 @@ export class CityBuilder {
       awningBlueMat: new THREE.MeshStandardMaterial({ color: 0x1e538c, roughness: 0.78 }),
       craneMat: new THREE.MeshStandardMaterial({ color: 0xc88f1d, roughness: 0.58, metalness: 0.32 }),
       poleMat: new THREE.MeshStandardMaterial({ color: 0x262c35, metalness: 0.55, roughness: 0.5 }),
-      bulbMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.45, 0.82) }),
+      bulbMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.95, 1.4, 0.76) }),
+      coolBulbMat: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 1.85, 2.35) }),
       poolMat: new THREE.MeshBasicMaterial({
         map: glowTex,
         color: 0xffba63,
         transparent: true,
         opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      coolPoolMat: new THREE.MeshBasicMaterial({
+        map: glowTex,
+        color: 0x99d0ff,
+        transparent: true,
+        opacity: 0.14,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       }),
@@ -318,6 +381,21 @@ export class CityBuilder {
         transparent: true,
         opacity: 0.34,
         blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      coolHaloMat: new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0x99d0ff,
+        transparent: true,
+        opacity: 0.32,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      contactShadowGeo: new THREE.CircleGeometry(0.95, 10).rotateX(-Math.PI / 2),
+      contactShadowMat: new THREE.MeshBasicMaterial({
+        color: 0x05070a,
+        transparent: true,
+        opacity: 0.30,
         depthWrite: false
       }),
       signalBoxMat: new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.55, metalness: 0.35 }),
@@ -335,12 +413,6 @@ export class CityBuilder {
       shelterMat: new THREE.MeshStandardMaterial({ color: 0x2a3545, metalness: 0.5, roughness: 0.45 }),
       busSignMat: new THREE.MeshBasicMaterial({
         map: this.tex.getSignTexture('PARADA 60', '#0b1c36', '#4dd2ff', '#4dd2ff')
-      }),
-      subteRailMat: new THREE.MeshStandardMaterial({ color: 0x20252c, metalness: 0.7, roughness: 0.4 }),
-      subteHoleMat: new THREE.MeshBasicMaterial({ color: 0x05070b }),
-      subteSignMat: new THREE.MeshBasicMaterial({
-        map: this.tex.getSignTexture('SUBTE  B', '#2b090c', '#ff4757', '#ffdd59'),
-        color: new THREE.Color(1.3, 1.3, 1.3)
       }),
 
       officeMats: [0, 1, 2, 3].map((s) => makeFacadeMat('office', s, 0.92)),
@@ -479,14 +551,10 @@ export class CityBuilder {
     }
   }
 
-  _cloneRoadPBR(pbr, rx, ry) {
-    const map = pbr.map.clone();
-    map.repeat.set(rx, ry);
-    map.needsUpdate = true;
-    const normalMap = pbr.normalMap.clone();
-    normalMap.repeat.set(rx, ry);
-    normalMap.needsUpdate = true;
-    return { map, normalMap };
+  _setRoadRepeat(pbr, rx, ry) {
+    pbr.map.repeat.set(rx, ry);
+    pbr.normalMap.repeat.set(rx, ry);
+    return pbr;
   }
 
   _buildGroundAndRoads() {
@@ -516,7 +584,7 @@ export class CityBuilder {
     const interPBR = this.tex.getIntersectionPBR();
 
     const streetMat = new THREE.MeshStandardMaterial({
-      ...this._cloneRoadPBR(streetBase, 1, 32),
+      ...this._setRoadRepeat(streetBase, 1, 32),
       roughness: 0.85,
       metalness: 0.04,
       normalScale: new THREE.Vector2(0.45, 0.45),
@@ -524,7 +592,7 @@ export class CityBuilder {
     });
 
     const avenueMat = new THREE.MeshStandardMaterial({
-      ...this._cloneRoadPBR(avenueBase, 1, 28),
+      ...this._setRoadRepeat(avenueBase, 1, 28),
       roughness: 0.82,
       metalness: 0.05,
       normalScale: new THREE.Vector2(0.45, 0.45),
@@ -760,7 +828,7 @@ export class CityBuilder {
     baSign.position.set(0, 1.32, 8.2);
     group.add(baSign);
 
-    // 7. Dramatic Warm Architectural Floodlights washing the 67.5m white stone faces at night!
+    // 7. Dramatic Warm Architectural Floodlights routed via Engine.lightPool (zero idle PBR cost at 400m!)
     const floodSpots = [
       [0, 14, 7.5],
       [0, 14, -7.5],
@@ -768,14 +836,104 @@ export class CityBuilder {
       [-7.5, 42, 0]
     ];
     for (const [fx, fy, fz] of floodSpots) {
-      const fl = new THREE.PointLight(0xffe6bd, 5.5, 62, 1.35);
-      fl.position.set(fx, fy, fz);
-      group.add(fl);
+      this._landmarkLights.push({
+        x: fx,
+        y: fy,
+        z: fz,
+        color: 0xffe6bd,
+        intensity: 5.5,
+        distance: 62
+      });
     }
 
     this.exteriorRoot.add(group);
     // Circular/square collision footprint matches the 8.4m central monument base (allowing cars around the roundabout!)
     this.collisions.addBox(-4.6, -4.6, 4.6, 4.6, 70, 'obelisco');
+  }
+
+  _buildStuntRamps() {
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2f38,
+      roughness: 0.76,
+      metalness: 0.42
+    });
+    const timberMat = new THREE.MeshStandardMaterial({
+      color: 0x4b3b2c,
+      roughness: 0.88,
+      metalness: 0.08
+    });
+    const hazardRailMat = new THREE.MeshStandardMaterial({
+      color: 0xf2b01e,
+      emissive: new THREE.Color(0x523400),
+      emissiveIntensity: 0.45,
+      roughness: 0.45,
+      metalness: 0.35
+    });
+    const apexGlowMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.6, 1.65, 0.22)
+    });
+    const beaconGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+
+    for (let i = 0; i < STUNT_RAMPS.length; i++) {
+      const ramp = STUNT_RAMPS[i];
+      const group = new THREE.Group();
+      group.position.set(ramp.x, 0, ramp.z);
+      group.rotation.y = ramp.yaw;
+
+      const halfL = ramp.length * 0.5;
+      const halfW = ramp.width * 0.5;
+      const startY = 0.04;
+      const rise = ramp.height - startY;
+      const slopeLen = Math.hypot(ramp.length, rise);
+      const slopeAngle = Math.atan2(rise, ramp.length);
+
+      // Sloped dark steel/timber wedge from y=0.04 at -length/2 up to y=height at +length/2
+      const shape = new THREE.Shape();
+      shape.moveTo(-halfL, 0.0);
+      shape.lineTo(halfL, 0.0);
+      shape.lineTo(halfL, ramp.height);
+      shape.lineTo(-halfL, startY);
+      shape.closePath();
+
+      const wedgeGeo = new THREE.ExtrudeGeometry(shape, { depth: ramp.width, bevelEnabled: false });
+      wedgeGeo.translate(0, 0, -halfW);
+      wedgeGeo.rotateY(-Math.PI / 2);
+      wedgeGeo.computeVertexNormals();
+
+      const wedge = new THREE.Mesh(wedgeGeo, deckMat);
+      wedge.castShadow = true;
+      wedge.receiveShadow = true;
+      group.add(wedge);
+
+      // Recessed timber/steel traction deck strip along the sloped surface
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(ramp.width - 0.56, 0.06, slopeLen - 0.5), timberMat);
+      tread.position.set(0, startY + rise * 0.5 + 0.02, 0);
+      tread.rotation.x = -slopeAngle;
+      tread.receiveShadow = true;
+      group.add(tread);
+
+      // Yellow/amber hazard side rails following the slope on both edges
+      const railGeo = new THREE.BoxGeometry(0.22, 0.28, slopeLen);
+      for (const side of [-1, 1]) {
+        const rail = new THREE.Mesh(railGeo, hazardRailMat);
+        rail.position.set(side * (halfW - 0.11), startY + rise * 0.5 + 0.14, 0);
+        rail.rotation.x = -slopeAngle;
+        rail.castShadow = true;
+        group.add(rail);
+
+        const beacon = new THREE.Mesh(beaconGeo, apexGlowMat);
+        beacon.position.set(side * (halfW - 0.12), ramp.height + 0.34, halfL - 0.14);
+        group.add(beacon);
+      }
+
+      // Glowing amber apex launch strip at the top lip so players spot ramps at night
+      const apexStrip = new THREE.Mesh(new THREE.BoxGeometry(ramp.width - 0.24, 0.10, 0.42), apexGlowMat);
+      apexStrip.position.set(0, ramp.height + 0.02, halfL - 0.22);
+      apexStrip.rotation.x = -slopeAngle;
+      group.add(apexStrip);
+
+      this.exteriorRoot.add(group);
+    }
   }
 
   // ==================== 5x5 ZONE CHUNK STREAMER ====================
@@ -838,6 +996,9 @@ export class CityBuilder {
         this.exteriorRoot.remove(zone.group);
         for (let i = 0; i < zone.disposableGeos.length; i++) zone.disposableGeos[i].dispose();
         for (let i = 0; i < zone.disposableMats.length; i++) zone.disposableMats[i].dispose();
+        if (zone.instancedMeshes) {
+          for (let i = 0; i < zone.instancedMeshes.length; i++) zone.instancedMeshes[i].dispose();
+        }
         if (zone.signalHeads.length) {
           const headSet = new Set(zone.signalHeads);
           this.trafficLightHeads = this.trafficLightHeads.filter((h) => !headSet.has(h));
@@ -882,6 +1043,8 @@ export class CityBuilder {
     const group = new THREE.Group();
     const disposableGeos = [];
     const disposableMats = [];
+    const instancedMeshes = [];
+    const zoneLightSources = [];
     const zoneSignalHeads = [];
     const zoneWindmills = [];
     const zoneProps = [];
@@ -981,7 +1144,7 @@ export class CityBuilder {
       const roof = new THREE.Mesh(sh.pitchedRoofGeo, roofMat);
       roof.scale.set(w + 1.1, 3.2, d + 0.9);
       roof.position.set(cx, h + 0.26, cz);
-      roof.castShadow = true;
+      roof.castShadow = false;
       group.add(roof);
 
       // Warm glowing chalet windows on front & back
@@ -1158,9 +1321,7 @@ export class CityBuilder {
           addWindmill(b.cx - 16, b.cz + 12);
           haySpots.push({ x: b.cx - 6, z: b.cz + 16 }, { x: b.cx - 3.5, z: b.cz + 17.5 }, { x: b.cx + 4, z: b.cz + 15 });
 
-          const farmLight = new THREE.PointLight(0xffcb78, 3.2, 46, 1.5);
-          farmLight.position.set(b.cx, 8.2, b.cz + 4);
-          group.add(farmLight);
+          zoneLightSources.push({ x: b.cx, y: 8.2, z: b.cz + 4, color: 0xffcb78, intensity: 3.2, distance: 46 });
         } else if (type === 'campo') {
           const r = this._seededRand(seed);
           if (r > 0.68) addBarn(b.cx, b.cz - 8, 14, 5.8, 10);
@@ -1220,9 +1381,7 @@ export class CityBuilder {
           bay.position.set(GARAGE_SERVICES.ZONE_X, 0.31, GARAGE_SERVICES.ZONE_Z);
           group.add(bay);
 
-          const yardLight = new THREE.PointLight(0xffcb78, 3.0, 44, 1.5);
-          yardLight.position.set(b.cx, 7.8, b.cz + 8);
-          group.add(yardLight);
+          zoneLightSources.push({ x: b.cx, y: 7.8, z: b.cz + 8, color: 0xffcb78, intensity: 3.0, distance: 44 });
         } else if (type === 'hospital') {
           // Hospital General Porteño (SAME 107) — white medical complex + glowing 3D Red Cross + ambulance bay!
           const hospMat = new THREE.MeshStandardMaterial({ color: 0xdce4ec, roughness: 0.65, metalness: 0.08 });
@@ -1251,9 +1410,7 @@ export class CityBuilder {
           group.add(canopy, crossV, crossH);
 
           addNeon(b.cx, 6.6, b.cz + 2.25, 0, { text: 'HOSPITAL PORTEÑO · SAME', bg: '#102436', fg: '#ffffff', bd: '#ff4242' }, 14.5, 2.2);
-          const hospLight = new THREE.PointLight(0xdaf0ff, 3.8, 48, 1.4);
-          hospLight.position.set(b.cx, 7.5, b.cz + 10);
-          group.add(hospLight);
+          zoneLightSources.push({ x: b.cx, y: 7.5, z: b.cz + 10, color: 0xdaf0ff, intensity: 3.8, distance: 48 });
         } else if (type === 'comisaria') {
           // Comisaría 1ª Fuerza Policial Federal (FPF) — institutional dark navy/stone headquarters + blue beacons!
           const polMat = new THREE.MeshStandardMaterial({ color: 0x22385c, roughness: 0.68, metalness: 0.14 });
@@ -1281,18 +1438,14 @@ export class CityBuilder {
           }
 
           addNeon(b.cx, 6.8, b.cz + 2.25, 0, { text: 'COMISARÍA 1ª · FPF', bg: '#0c1b36', fg: '#68b8ff', bd: '#3f96eb' }, 13.5, 2.2);
-          const polLight = new THREE.PointLight(0x5caeff, 3.6, 46, 1.45);
-          polLight.position.set(b.cx, 7.5, b.cz + 10);
-          group.add(polLight);
+          zoneLightSources.push({ x: b.cx, y: 7.5, z: b.cz + 10, color: 0x5caeff, intensity: 3.6, distance: 46 });
         } else if (type === 'callejon') {
           addBuilding(b.cx - 17, b.cz, 14, 11, 44, sh.barrioMats[0], false);
           addBuilding(b.cx + 17, b.cz, 14, 10, 44, sh.barrioMats[2], false);
           addBuilding(b.cx, b.cz + 17, 22, 9.5, 12, sh.barrioMats[3], false);
           addNeon(b.cx, 5.5, b.cz + 10.75, Math.PI, { text: 'BAR LA BOCA', bg: '#1e0608', fg: '#ff3b4e', bd: '#ff3b4e' }, 7.8, 1.9);
 
-          const alleyLight = new THREE.PointLight(0xff4a3d, 2.8, 36, 1.55);
-          alleyLight.position.set(b.cx, 6.2, b.cz + 2);
-          group.add(alleyLight);
+          zoneLightSources.push({ x: b.cx, y: 6.2, z: b.cz + 2, color: 0xff4a3d, intensity: 2.8, distance: 36 });
         } else if (type === 'puerto_dock') {
           addContainerStack(b.cx - 10, b.cz - 18, sh.containerMats[0], 2);
           addContainerStack(b.cx + 8, b.cz - 18, sh.containerMats[1], 1);
@@ -1300,9 +1453,7 @@ export class CityBuilder {
           addContainerStack(b.cx + 8, b.cz + 18, sh.containerMats[3], 1);
           addCrane(b.cx + 16, b.cz - 6);
           addNeon(b.cx - 10, 6.4, b.cz - 15.75, 0, { text: 'DÁRSENA SUR', bg: '#0a1422', fg: '#4bc6ff', bd: '#4bc6ff' }, 8.8, 2.0);
-          const dockLight = new THREE.PointLight(0x88c8ff, 3.0, 48, 1.5);
-          dockLight.position.set(b.cx, 9.5, b.cz);
-          group.add(dockLight);
+          zoneLightSources.push({ x: b.cx, y: 9.5, z: b.cz, color: 0x88c8ff, intensity: 3.0, distance: 48 });
         } else if (type === 'puerto') {
           const r = this._seededRand(seed);
           if (r > 0.45) {
@@ -1426,6 +1577,7 @@ export class CityBuilder {
         inst.setMatrixAt(i, dummy.matrix);
       }
       group.add(inst);
+      instancedMeshes.push(inst);
     };
 
     buildInst(sidewalkT, sh.unitBox, sh.sidewalkMat, true);
@@ -1551,15 +1703,18 @@ export class CityBuilder {
       pole.position.y = 3.9;
       const arm = new THREE.Mesh(sh.armGeo, sh.poleMat);
       arm.position.set(s.armDir * 1.15, 7.7, 0);
-      const bulb = new THREE.Mesh(sh.bulbGeo, sh.bulbMat);
+      const isAvenueLamp = Math.abs(s.px) < 28 || Math.abs(s.pz) < 28;
+      const bulb = new THREE.Mesh(sh.bulbGeo, isAvenueLamp ? sh.coolBulbMat : sh.bulbMat);
       bulb.position.set(s.armDir * 2.1, 7.55, 0);
-      const halo = new THREE.Sprite(sh.lampHaloMat);
+      const halo = new THREE.Sprite(isAvenueLamp ? sh.coolHaloMat : sh.lampHaloMat);
       halo.position.set(s.armDir * 2.1, 7.3, 0);
       halo.scale.set(5.4, 5.4, 1);
-      lg.add(pole, arm, bulb, halo);
+      const baseShadow = new THREE.Mesh(sh.contactShadowGeo, sh.contactShadowMat);
+      baseShadow.position.set(0, 0.02, 0);
+      lg.add(pole, arm, bulb, halo, baseShadow);
       group.add(lg);
 
-      const pool = new THREE.Mesh(sh.poolGeo, sh.poolMat);
+      const pool = new THREE.Mesh(sh.poolGeo, isAvenueLamp ? sh.coolPoolMat : sh.poolMat);
       pool.position.set(s.px + s.armDir * 2.1, 0.06, s.pz);
       group.add(pool);
 
@@ -1617,6 +1772,8 @@ export class CityBuilder {
       group,
       disposableGeos,
       disposableMats,
+      instancedMeshes,
+      lightSources: zoneLightSources,
       signalHeads: zoneSignalHeads,
       windmills: zoneWindmills,
       props: zoneProps
@@ -1641,37 +1798,6 @@ export class CityBuilder {
     g.add(roof, back, sign);
     parent.add(g);
     return g;
-  }
-
-  _addSubteEntrance(parent, x, z, rotY, disposableGeos) {
-    const sh = this._shared;
-    const g = new THREE.Group();
-    g.position.set(x, 0.28, z);
-    g.rotation.y = rotY;
-
-    const hGeo = new THREE.PlaneGeometry(2.6, 4.4);
-    hGeo.rotateX(-Math.PI / 2);
-    const rGeo = new THREE.BoxGeometry(0.12, 1.1, 4.5);
-    const rbGeo = new THREE.BoxGeometry(2.8, 1.1, 0.12);
-    const pGeo = new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6);
-    const sGeo = new THREE.BoxGeometry(2.1, 0.62, 0.16);
-    disposableGeos.push(hGeo, rGeo, rbGeo, pGeo, sGeo);
-
-    const hole = new THREE.Mesh(hGeo, sh.subteHoleMat);
-    hole.position.y = 0.04;
-    const railL = new THREE.Mesh(rGeo, sh.subteRailMat);
-    railL.position.set(-1.35, 0.55, 0);
-    const railR = railL.clone();
-    railR.position.x = 1.35;
-    const railBack = new THREE.Mesh(rbGeo, sh.subteRailMat);
-    railBack.position.set(0, 0.55, -2.25);
-    const post = new THREE.Mesh(pGeo, sh.subteRailMat);
-    post.position.set(1.35, 1.6, 2.15);
-    const sign = new THREE.Mesh(sGeo, sh.subteSignMat);
-    sign.position.set(0.55, 3.05, 2.15);
-
-    g.add(hole, railL, railR, railBack, post, sign);
-    parent.add(g);
   }
 
   _buildSlantedRain() {
@@ -1707,8 +1833,8 @@ export class CityBuilder {
     this._updateZoneStreaming(focusX, focusZ);
 
     if (this.waterPBR) {
-      this.waterPBR.map.offset.y += dt * 0.035;
-      this.waterPBR.normalMap.offset.y += dt * 0.055;
+      this.waterPBR.map.offset.y = (this.waterPBR.map.offset.y + dt * 0.035) % 1;
+      this.waterPBR.normalMap.offset.y = (this.waterPBR.normalMap.offset.y + dt * 0.055) % 1;
     }
 
     // Rotate countryside windmills smoothly
@@ -1772,6 +1898,29 @@ export class CityBuilder {
     if (!len) return;
 
     const playerOnFoot = player && player.alive && !player.inVehicle && !player.vehicleAnim;
+    const vLen = vehicles ? vehicles.length : 0;
+
+    // Fast global AABB covering player + all active vehicles to skip distant props in O(1)
+    let actMinX = Infinity;
+    let actMaxX = -Infinity;
+    let actMinZ = Infinity;
+    let actMaxZ = -Infinity;
+    if (playerOnFoot) {
+      const m = (player.radius || 0.45) + 2.0;
+      actMinX = player.x - m;
+      actMaxX = player.x + m;
+      actMinZ = player.z - m;
+      actMaxZ = player.z + m;
+    }
+    for (let vIdx = 0; vIdx < vLen; vIdx++) {
+      const v = vehicles[vIdx];
+      if (v.exploded) continue;
+      const m = v.boundingRadius + 2.0;
+      if (v.x - m < actMinX) actMinX = v.x - m;
+      if (v.x + m > actMaxX) actMaxX = v.x + m;
+      if (v.z - m < actMinZ) actMinZ = v.z - m;
+      if (v.z + m > actMaxZ) actMaxZ = v.z + m;
+    }
 
     for (let i = 0; i < len; i++) {
       const p = props[i];
@@ -1812,29 +1961,38 @@ export class CityBuilder {
         continue;
       }
 
+      // Fast global AABB early-out for props far from all vehicles and player
+      if (p.x < actMinX || p.x > actMaxX || p.z < actMinZ || p.z > actMaxZ) continue;
+
       // 2. Solid collision against Player on foot
       if (playerOnFoot) {
-        const pdx = player.x - p.x;
-        const pdz = player.z - p.z;
         const minR = player.radius + p.radius;
-        const dSq = pdx * pdx + pdz * pdz;
-        if (dSq < minR * minR && dSq > 1e-6) {
-          const d = Math.sqrt(dSq);
-          const overlap = minR - d;
-          player.x += (pdx / d) * overlap;
-          player.z += (pdz / d) * overlap;
-          player.mesh.position.set(player.x, player.y, player.z);
+        const pdx = player.x - p.x;
+        if (pdx < minR && pdx > -minR) {
+          const pdz = player.z - p.z;
+          if (pdz < minR && pdz > -minR) {
+            const dSq = pdx * pdx + pdz * pdz;
+            if (dSq < minR * minR && dSq > 1e-6) {
+              const d = Math.sqrt(dSq);
+              const overlap = minR - d;
+              player.x += (pdx / d) * overlap;
+              player.z += (pdz / d) * overlap;
+              player.mesh.position.set(player.x, player.y, player.z);
+            }
+          }
         }
       }
 
       // 3. Vehicle Collision & Destruction!
-      for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
+      for (let vIdx = 0; vIdx < vLen; vIdx++) {
         const v = vehicles[vIdx];
         if (v.exploded) continue;
 
-        const dx = p.x - v.x;
-        const dz = p.z - v.z;
         const broadR = v.boundingRadius + p.radius + 0.4;
+        const dx = p.x - v.x;
+        if (dx > broadR || dx < -broadR) continue;
+        const dz = p.z - v.z;
+        if (dz > broadR || dz < -broadR) continue;
         if (dx * dx + dz * dz > broadR * broadR) continue;
 
         // Exact oriented local-space vehicle box check

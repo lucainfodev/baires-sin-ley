@@ -86,5 +86,7 @@ export const PICKUP_SPOTS = [
   { x: -116, z: -102, type: 'health' },
   { x: -44, z: 164, type: 'armor' },
   { x: 250, z: 44, type: 'health' },
-  { x: 18, z: 18, type: 'armor' }
+  { x: 18, z: 18, type: 'armor' },
+  { x: -90, z: -260, type: 'armor' },
+  { x: -340, z: 30, type: 'health' }
 ];

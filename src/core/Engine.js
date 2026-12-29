@@ -24,7 +24,7 @@ export class Engine {
       62,
       window.innerWidth / window.innerHeight,
       0.2,
-      440
+      330
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -36,7 +36,25 @@ export class Engine {
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this._renderFrameCount = 0;
     container.appendChild(this.renderer.domElement);
+
+    // WebGL context loss resilience
+    this.contextLost = false;
+    this.onContextLost = null;
+    this.onContextRestored = null;
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+      if (this.onContextLost) this.onContextLost();
+    });
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+      this.applyQuality(this.qualityId);
+      if (this.onContextRestored) this.onContextRestored();
+    });
 
     // Atmosphere & Quality state
     this.qualityId = 'medium';
@@ -46,6 +64,9 @@ export class Engine {
     this.weatherCycleTimer = 0;
     this.activeWeatherKey = 'rain';
     this.currentRainStrength = 0.8;
+    this._lightningCooldown = 14 + Math.random() * 12;
+    this._lightningFlash = 0;
+    this.onThunder = null;
 
     // Pre-allocated atmosphere colors (zero per-frame allocations!)
     this._colSunsetSky = new THREE.Color(0x2e2138);
@@ -104,15 +125,21 @@ export class Engine {
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x0b1526);
 
-    const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.1, 0.65) });
-    const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.95, 1.55) });
+    // Rich Buenos Aires night urban IBL: sodium streetlamps, cool avenue glow, neon accents & dark zenith
+    const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.45, 0.72) });
+    const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 1.25, 2.0) });
+    const neonMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.55, 0.85) });
+    const skyGlowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.32, 0.48, 0.78) });
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
     for (const [pos, scale, mat] of [
-      [[0, 3, -14], [18, 2.0, 0.5], warmMat],
-      [[14, 4, 0], [0.5, 1.8, 16], coolMat],
-      [[-14, 3.5, 2], [0.5, 2.0, 14], warmMat],
-      [[0, 14, 0], [12, 0.4, 12], coolMat]
+      [[0, 3.2, -14], [20, 2.2, 0.5], warmMat],
+      [[14, 4.0, 0], [0.5, 2.0, 18], coolMat],
+      [[-14, 3.5, 2], [0.5, 2.2, 16], warmMat],
+      [[0, 3.0, 14], [14, 1.5, 0.5], neonMat],
+      [[0, 14, 0], [18, 0.4, 18], skyGlowMat],
+      [[9, 9, -9], [4, 0.6, 4], warmMat],
+      [[-9, 9, 9], [4, 0.6, 4], coolMat]
     ]) {
       const m = new THREE.Mesh(boxGeo, mat);
       m.position.set(pos[0], pos[1], pos[2]);
@@ -120,10 +147,15 @@ export class Engine {
       envScene.add(m);
     }
 
-    const envRT = pmrem.fromScene(envScene, 0.06);
+    const envRT = pmrem.fromScene(envScene, 0.05);
     this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = 0.45;
+    this.scene.environmentIntensity = 0.64;
     pmrem.dispose();
+    warmMat.dispose();
+    coolMat.dispose();
+    neonMat.dispose();
+    skyGlowMat.dispose();
+    boxGeo.dispose();
   }
 
   _setupLighting() {
@@ -163,19 +195,82 @@ export class Engine {
     this.scene.add(this.flashLight);
     this.flashTimer = 0;
 
-    // Tintable atmospheric sky dome + full moon
+    // Fixed reusable PointLight pool (6 slots) — eliminates WebGL shader recompilation freezes
+    // when streaming city chunks or transitioning into/out of the Subte!
+    this.lightPool = [];
+    this._pickedLights = new Array(6).fill(null);
+    this._pickedDists = new Float64Array(6);
+    for (let i = 0; i < 6; i++) {
+      const pl = new THREE.PointLight(0xffffff, 0, 1, 1.6);
+      pl.position.set(0, -100, 0);
+      this.scene.add(pl);
+      this.lightPool.push(pl);
+    }
+
+    // Rich 1024x512 Buenos Aires Noir Sky Dome (stars, drifting cloud layers, distant skyline glow & cratered moon!)
     const skyCanvas = document.createElement('canvas');
-    skyCanvas.width = 16;
-    skyCanvas.height = 256;
+    skyCanvas.width = 1024;
+    skyCanvas.height = 512;
     const ctx = skyCanvas.getContext('2d');
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, '#1c2434');
-    grad.addColorStop(0.42, '#45546c');
-    grad.addColorStop(0.68, '#8590a8');
-    grad.addColorStop(0.84, '#d8c5be');
-    grad.addColorStop(1.0, '#30343e');
+    const grad = ctx.createLinearGradient(0, 0, 0, 512);
+    grad.addColorStop(0.0, '#121a2a');
+    grad.addColorStop(0.32, '#2a3952');
+    grad.addColorStop(0.56, '#5a6882');
+    grad.addColorStop(0.76, '#b8a8a8');
+    grad.addColorStop(0.88, '#404554');
+    grad.addColorStop(1.0, '#1e222a');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 16, 256);
+    ctx.fillRect(0, 0, 1024, 512);
+
+    // Subtle upper-hemisphere starfield
+    let seed = 200105;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 240; i++) {
+      const sx = rnd() * 1024;
+      const sy = rnd() * 210;
+      const alpha = 0.18 + rnd() * 0.55;
+      const r = rnd() > 0.85 ? 1.5 : 0.9;
+      ctx.fillStyle = `rgba(225, 238, 255, ${alpha.toFixed(2)})`;
+      ctx.fillRect(sx, sy, r, r);
+    }
+
+    // Soft stratified Rioplatense night clouds
+    for (let i = 0; i < 38; i++) {
+      const cx = rnd() * 1024;
+      const cy = 115 + rnd() * 195;
+      const rx = 55 + rnd() * 130;
+      const ry = 10 + rnd() * 22;
+      const cg = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+      cg.addColorStop(0, 'rgba(190, 206, 228, 0.16)');
+      cg.addColorStop(0.6, 'rgba(130, 148, 175, 0.08)');
+      cg.addColorStop(1, 'rgba(80, 95, 120, 0)');
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Distant Buenos Aires horizon skyline silhouette + warm urban horizon haze
+    const glowG = ctx.createLinearGradient(0, 345, 0, 405);
+    glowG.addColorStop(0, 'rgba(245, 182, 110, 0)');
+    glowG.addColorStop(0.6, 'rgba(245, 182, 110, 0.18)');
+    glowG.addColorStop(1, 'rgba(40, 44, 54, 0.35)');
+    ctx.fillStyle = glowG;
+    ctx.fillRect(0, 345, 1024, 65);
+    ctx.fillStyle = 'rgba(14, 18, 28, 0.72)';
+    for (let bx = 0; bx < 1024; ) {
+      const bw = 10 + Math.floor(rnd() * 22);
+      const bh = 8 + Math.floor(rnd() * 34);
+      ctx.fillRect(bx, 402 - bh, bw - 2, bh + 16);
+      bx += bw;
+    }
 
     const skyTex = new THREE.CanvasTexture(skyCanvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
@@ -186,31 +281,55 @@ export class Engine {
       fog: false
     });
     this.skyGroup = new THREE.Group();
-    this.skyGroup.add(new THREE.Mesh(new THREE.SphereGeometry(380, 18, 12), this.skyMat));
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(310, 24, 16), this.skyMat);
+    this.skyGroup.add(this.skyDome);
 
+    // Textured cratered full moon + soft atmospheric halo
+    const moonC = document.createElement('canvas');
+    moonC.width = 128;
+    moonC.height = 128;
+    const mCtx = moonC.getContext('2d');
+    const mg = mCtx.createRadialGradient(54, 52, 8, 64, 64, 64);
+    mg.addColorStop(0, '#f5f8ff');
+    mg.addColorStop(0.75, '#d6e2f2');
+    mg.addColorStop(1, '#9fb2cc');
+    mCtx.fillStyle = mg;
+    mCtx.fillRect(0, 0, 128, 128);
+    mCtx.fillStyle = 'rgba(120, 138, 162, 0.28)';
+    for (const [mx, my, mr] of [[42, 46, 15], [76, 38, 11], [68, 76, 18], [34, 82, 9], [90, 66, 10]]) {
+      mCtx.beginPath();
+      mCtx.arc(mx, my, mr, 0, Math.PI * 2);
+      mCtx.fill();
+    }
+    const moonTex = new THREE.CanvasTexture(moonC);
+    moonTex.colorSpace = THREE.SRGBColorSpace;
     this.moonMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(11, 14, 14),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.5, 1.7), fog: false })
+      new THREE.SphereGeometry(10.5, 16, 16),
+      new THREE.MeshBasicMaterial({ map: moonTex, color: new THREE.Color(1.35, 1.45, 1.65), fog: false })
     );
-    this.moonMesh.position.set(-165, 175, -140);
+    this.moonMesh.position.set(-145, 155, -125);
     this.skyGroup.add(this.moonMesh);
 
     this.scene.add(this.skyGroup);
   }
 
   _setupPostProcessing() {
-    this.composer = new EffectComposer(this.renderer);
+    // WebGL2 MSAA 4x RenderTarget so UnrealBloomPass preserves crisp anti-aliased edges!
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.HalfFloatType,
+      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0
+    });
+    this.composer = new EffectComposer(this.renderer, rt);
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
 
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(
-        Math.max(1, Math.floor(window.innerWidth * 0.5)),
-        Math.max(1, Math.floor(window.innerHeight * 0.5))
-      ),
+      new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
       0.32,
       0.36,
-      0.86
+      0.85
     );
     this.composer.addPass(this.bloomPass);
 
@@ -237,7 +356,10 @@ export class Engine {
 
     this.bloomPass.enabled = p.bloom;
     this.bloomPass.strength = p.bloomStrength;
-    this.composer.setSize(window.innerWidth, window.innerHeight);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
     return p;
   }
 
@@ -326,8 +448,29 @@ export class Engine {
     const targetFogDensity = 0.0042 * wCfg.fogMult;
     this.scene.fog.density += (targetFogDensity - this.scene.fog.density) * Math.min(1, dt * 1.2);
 
-    this.moonLight.color.copy(this._tmpKey);
-    this.skyMat.color.copy(this._tmpSky).multiplyScalar(2.4);
+    // Subtle Sudestada distant storm lightning flashes during rainy weather!
+    if (this.activeWeatherKey === 'rain' && this.currentRainStrength > 0.5) {
+      this._lightningCooldown -= dt;
+      if (this._lightningCooldown <= 0) {
+        this._lightningFlash = 0.22;
+        this._lightningCooldown = 14 + Math.random() * 16;
+        this.onThunder?.(0.7 + Math.random() * 0.3);
+      }
+    }
+    if (this._lightningFlash > 0) {
+      this._lightningFlash = Math.max(0, this._lightningFlash - dt);
+      const pulse = Math.sin((this._lightningFlash / 0.22) * Math.PI * 2.5);
+      const boost = Math.max(0, pulse) * 1.4;
+      this.moonLight.intensity += boost * 1.8;
+      this.hemiLight.intensity += boost * 0.65;
+      this.skyMat.color.copy(this._tmpSky).multiplyScalar(2.4 + boost * 2.2);
+    } else {
+      this.skyMat.color.copy(this._tmpSky).multiplyScalar(2.4);
+    }
+
+    if (this.skyDome) {
+      this.skyDome.rotation.y += dt * 0.0035;
+    }
 
     // Moon shines brightest during night & fades gently at sunset/dawn
     const nightAmt = 1 - Math.min(1, Math.abs(p - 0.5) * 2.4);
@@ -350,7 +493,7 @@ export class Engine {
     this.recoilPitchOffset = Math.min(0.22, this.recoilPitchOffset + pitchRad);
   }
 
-  updateDynamicLights(dt, player) {
+  updateDynamicLights(dt, player, activeLightSources = null) {
     const sx = Math.round(player.x * 0.5) * 2;
     const sz = Math.round(player.z * 0.5) * 2;
     this.moonLight.position.set(sx - 55, 95, sz - 45);
@@ -385,6 +528,54 @@ export class Engine {
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) this.flashLight.intensity = 0;
+    }
+
+    // Bind up to 6 nearest active chunk/subway light descriptors to the fixed PointLight pool (zero allocations)
+    const poolCount = this.lightPool.length;
+    if (activeLightSources && activeLightSources.length > 0) {
+      for (let k = 0; k < poolCount; k++) {
+        this._pickedLights[k] = null;
+        this._pickedDists[k] = Infinity;
+      }
+      const px = player.x;
+      const pz = player.z;
+      for (let i = 0; i < activeLightSources.length; i++) {
+        const src = activeLightSources[i];
+        const dx = src.x - px;
+        const dz = src.z - pz;
+        const dSq = dx * dx + dz * dz;
+        const maxR = (src.distance || 36) + 52;
+        if (dSq > maxR * maxR) continue;
+        // Insert into sorted top-6 nearest slots
+        let worstIdx = -1;
+        let worstDist = dSq;
+        for (let k = 0; k < poolCount; k++) {
+          if (this._pickedDists[k] > worstDist) {
+            worstDist = this._pickedDists[k];
+            worstIdx = k;
+          }
+        }
+        if (worstIdx !== -1) {
+          this._pickedDists[worstIdx] = dSq;
+          this._pickedLights[worstIdx] = src;
+        }
+      }
+      for (let k = 0; k < poolCount; k++) {
+        const pl = this.lightPool[k];
+        const src = this._pickedLights[k];
+        if (src) {
+          pl.position.set(src.x, src.y, src.z);
+          pl.color.setHex(src.color);
+          pl.intensity = src.intensity;
+          pl.distance = src.distance || 34;
+        } else {
+          pl.intensity = 0;
+        }
+      }
+    } else {
+      for (let k = 0; k < poolCount; k++) {
+        this.lightPool[k].intensity = 0;
+      }
     }
   }
 
@@ -432,7 +623,8 @@ export class Engine {
   }
 
   updateCamera(dt, target, isDriving, input, collisions, isIndoors = false, actors = null) {
-    const mouseDelta = input.consumeMouseDelta();
+    const isAimingOnFoot = !isDriving && !isIndoors && !!target.isAiming;
+    const mouseDelta = input.consumeMouseDelta(isAimingOnFoot);
     const mouseMoved = Math.abs(mouseDelta.x) > 0.0001 || Math.abs(mouseDelta.y) > 0.0001;
     if (mouseMoved) {
       const sensX = !isDriving && target.isAiming ? 0.0019 : 0.0028;
@@ -477,8 +669,11 @@ export class Engine {
 
       const nitroBoostFov = target.isNitroActive ? 9.5 : 0;
       const targetFov = (target.isMoto ? 66 : 64) + Math.min(17, speed * 0.38) + nitroBoostFov;
+      const prevFov = this.camera.fov;
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
-      this.camera.updateProjectionMatrix();
+      if (Math.abs(this.camera.fov - prevFov) > 0.08) {
+        this.camera.updateProjectionMatrix();
+      }
     } else {
       if (!mouseMoved && target.isMoving && !target.isAiming && !target.aimTimer) {
         let strafeInput = 0;
@@ -495,7 +690,7 @@ export class Engine {
       }
     }
 
-    const isBus = isDriving && target.type === 'colectivo';
+    const isBus = isDriving && (target.type === 'colectivo' || target.type === 'camion');
     const isMoto = isDriving && !!target.isMoto;
     const footDist = 5.2 - this.adsBlend * 2.15;
     const footHeight = 1.75 - this.adsBlend * 1.28;
@@ -631,17 +826,73 @@ export class Engine {
     if (this.skyGroup) this.skyGroup.position.set(player.x, 0, player.z);
   }
 
-  updateArrestCamera(dt, player) {
+  updateArrestCamera(dt, player, collisions = null) {
     this.camYaw += dt * 0.55;
     const dist = 4.2;
+    const lookX = player.x;
+    const lookY = player.y + 0.55;
+    const lookZ = player.z;
     const tx = player.x + Math.sin(this.camYaw) * dist;
     const ty = player.y + 1.85;
     const tz = player.z + Math.cos(this.camYaw) * dist;
     this._desiredPos.set(tx, ty, tz);
+    if (collisions) {
+      this._rayDir.set(tx - lookX, ty - lookY, tz - lookZ);
+      const fullDist = this._rayDir.length();
+      if (fullDist > 0.1) {
+        this._rayDir.divideScalar(fullDist);
+        const hit = collisions.raycastStatic(lookX, lookY, lookZ, this._rayDir.x, this._rayDir.y, this._rayDir.z, fullDist);
+        if (hit) {
+          const safeDist = Math.max(1.2, hit.distance * 0.85);
+          this._desiredPos.set(
+            lookX + this._rayDir.x * safeDist,
+            Math.max(0.68, lookY + this._rayDir.y * safeDist),
+            lookZ + this._rayDir.z * safeDist
+          );
+        }
+      }
+    }
     this.camPos.lerp(this._desiredPos, Math.min(1, dt * 4.5));
     this.camera.position.copy(this.camPos);
-    this._desiredLook.set(player.x, player.y + 0.55, player.z);
+    this._desiredLook.set(lookX, lookY, lookZ);
     this.camLookAt.lerp(this._desiredLook, Math.min(1, dt * 6.0));
+    this.camera.lookAt(this.camLookAt);
+    if (this.skyGroup) this.skyGroup.position.set(player.x, 0, player.z);
+  }
+
+  updateDeathCamera(dt, player, collisions = null) {
+    // Classic GTA "BAJADO" slow-motion orbiting pull-back & crane-up camera!
+    const progress = 1 - Math.max(0, (player.deathTimer || 0) / (player.deathDur || 2.35));
+    this.camYaw += dt * 0.44;
+    const dist = 4.4 + progress * 4.8;
+    const height = 1.9 + progress * 3.8;
+    const lookX = player.x;
+    const lookY = player.y + 0.32;
+    const lookZ = player.z;
+    const tx = player.x + Math.sin(this.camYaw) * dist;
+    const ty = player.y + height;
+    const tz = player.z + Math.cos(this.camYaw) * dist;
+    this._desiredPos.set(tx, ty, tz);
+    if (collisions) {
+      this._rayDir.set(tx - lookX, ty - lookY, tz - lookZ);
+      const fullDist = this._rayDir.length();
+      if (fullDist > 0.1) {
+        this._rayDir.divideScalar(fullDist);
+        const hit = collisions.raycastStatic(lookX, lookY, lookZ, this._rayDir.x, this._rayDir.y, this._rayDir.z, fullDist);
+        if (hit) {
+          const safeDist = Math.max(1.2, hit.distance * 0.85);
+          this._desiredPos.set(
+            lookX + this._rayDir.x * safeDist,
+            Math.max(0.68, lookY + this._rayDir.y * safeDist),
+            lookZ + this._rayDir.z * safeDist
+          );
+        }
+      }
+    }
+    this.camPos.lerp(this._desiredPos, Math.min(1, dt * 3.8));
+    this.camera.position.copy(this.camPos);
+    this._desiredLook.set(lookX, lookY, lookZ);
+    this.camLookAt.lerp(this._desiredLook, Math.min(1, dt * 6.5));
     this.camera.lookAt(this.camLookAt);
     if (this.skyGroup) this.skyGroup.position.set(player.x, 0, player.z);
   }
@@ -660,6 +911,11 @@ export class Engine {
   }
 
   render() {
+    if (this.contextLost) return;
+    // Update shadow map every 2nd frame (~50% GPU shadow-pass savings with zero visual artifacts!)
+    if (this.renderer.shadowMap.enabled && ((this._renderFrameCount++ & 1) === 0)) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     if (this.bloomPass.enabled) {
       this.composer.render();
     } else {

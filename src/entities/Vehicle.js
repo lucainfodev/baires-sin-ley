@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { NITRO_CONFIG } from '../config/constants.js';
 import { HUMAN_GEO, HUMAN_FACES } from './CharacterMeshLib.js';
+import { getGroundHeight, STUNT_RAMPS } from '../world/CityBuilder.js';
 
 /**
  * 7 High-Detail Sculpted Argentine Vehicles (BAIRES: SIN LEY v3.0):
@@ -108,6 +109,38 @@ export const VEHICLE_SPECS = {
     plate: 'F10 404',
     colors: [0x783822, 0x334b60, 0x5d5c4e, 0x264230]
   },
+  compacto: {
+    name: 'Compacto Urbano (Gol / 206)',
+    width: 1.78,
+    length: 3.72,
+    height: 1.42,
+    maxSpeed: 23.5,
+    accel: 15.8,
+    brake: 28,
+    turnRate: 2.95,
+    driftGrip: 2.2,
+    grip: 9.2,
+    mass: 0.88,
+    maxHp: 118,
+    plate: 'GOL 206',
+    colors: [0xb82228, 0x1e4d8c, 0xc8ccd4, 0x266346, 0xd4961a, 0x242832]
+  },
+  camion: {
+    name: 'Camión Repartidor (MB 1114 / Cargo)',
+    width: 2.38,
+    length: 7.45,
+    height: 3.05,
+    maxSpeed: 16.5,
+    accel: 8.8,
+    brake: 19,
+    turnRate: 1.65,
+    driftGrip: 3.2,
+    grip: 7.6,
+    mass: 3.4,
+    maxHp: 310,
+    plate: 'CAR 114',
+    colors: [0x1d4a7a, 0xa82424, 0xd9dce2, 0x2a5438, 0xc47d1e]
+  },
   colectivo: {
     name: 'Colectivo Porteño (Línea 60)',
     width: 2.46,
@@ -177,6 +210,12 @@ export const VEHICLE_SPECS = {
 
 const RESPRAY_PALETTE = [0x1c4b82, 0x9e212a, 0x215c3c, 0xc97b18, 0x454d59, 0x542c6b, 0x1b666b];
 
+// 5-speed progressive transmission curves (snappy low-gear launch + true speed ceilings)
+const GEAR_TOP = [0, 0.30, 0.54, 0.74, 0.89, 1.0];
+const GEAR_FLOOR = [0, 0.0, 0.24, 0.48, 0.68, 0.84];
+const GEAR_DOWN = [0, 0.0, 0.22, 0.45, 0.65, 0.80];
+const GEAR_DURATION = [0, 1.0, 1.5, 2.0, 3.0, 5.0];
+
 const extrudedGeoCache = new Map();
 function buildExtrudedProfile(key, points, width, bevel = 0.07) {
   if (extrudedGeoCache.has(key)) return extrudedGeoCache.get(key);
@@ -199,7 +238,18 @@ function buildExtrudedProfile(key, points, width, bevel = 0.07) {
   geo.rotateY(-Math.PI / 2);
   geo.computeVertexNormals();
   extrudedGeoCache.set(key, geo);
+  SHARED_GEOS.add(geo);
   return geo;
+}
+
+const SHARED_GEOS = new Set(Object.values(HUMAN_GEO));
+const SHARED_MATS = new Set();
+for (const faceGroup of Object.values(HUMAN_FACES)) {
+  if (Array.isArray(faceGroup)) {
+    for (const m of faceGroup) SHARED_MATS.add(m);
+  } else if (faceGroup) {
+    SHARED_MATS.add(faceGroup);
+  }
 }
 
 // Shared wheel & brake disc geometries
@@ -277,6 +327,7 @@ function getCrackedGlassMat() {
     depthWrite: false,
     side: THREE.DoubleSide
   });
+  SHARED_MATS.add(crackedGlassMatCache);
   return crackedGlassMatCache;
 }
 
@@ -353,6 +404,7 @@ const SMOKE_GEO = new THREE.DodecahedronGeometry(0.46, 0);
 const SPARK_GEO = new THREE.BoxGeometry(0.11, 0.11, 0.11);
 const SPARK_MAT = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 2.1, 0.5) });
 const FIRE_CONE_GEO = new THREE.ConeGeometry(0.36, 1.25, 7);
+const EXPLOSION_SPHERE_GEO = new THREE.SphereGeometry(1.0, 12, 10);
 const FIRE_OUTER_MAT = new THREE.MeshBasicMaterial({
   color: new THREE.Color(3.4, 1.15, 0.16),
   transparent: true,
@@ -394,6 +446,7 @@ function getVehicleShadowMat() {
     transparent: true,
     depthWrite: false
   });
+  SHARED_MATS.add(sharedShadowMat);
   return sharedShadowMat;
 }
 
@@ -420,6 +473,7 @@ function makePlateMaterial(code) {
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.MeshBasicMaterial({ map: tex });
   plateMatCache.set(code, mat);
+  SHARED_MATS.add(mat);
   return mat;
 }
 
@@ -441,7 +495,79 @@ function getBusMarqueeMat() {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   busMarqueeMat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(1.25, 1.25, 1.25) });
+  SHARED_MATS.add(busMarqueeMat);
   return busMarqueeMat;
+}
+
+// Register all module-level shared geometries & materials so dispose() never touches them
+for (const g of [
+  TIRE_GEO, BUS_TIRE_GEO, MOTO_TIRE_GEO,
+  RIM_DISK_GEO, BUS_RIM_GEO, MOTO_RIM_GEO,
+  SPOKE_GEO, MOTO_SPOKE_GEO, ARCH_GEO,
+  NITRO_FLAME_GEO, ROAD_BEAM_POOL_GEO, REAR_GLOW_POOL_GEO,
+  SMOKE_GEO, SPARK_GEO, FIRE_CONE_GEO, EXPLOSION_SPHERE_GEO
+]) {
+  SHARED_GEOS.add(g);
+}
+for (const m of [
+  WHEEL_MAT, RIM_MAT, RIM_INNER_MAT, CALIPER_RED_MAT, CHROME_MAT, DARK_TRIM_MAT,
+  CLEAR_GLASS_MAT, INTERIOR_SEAT_MAT, DASH_GAUGE_MAT, BADGE_BLUE_MAT,
+  REVERSE_WHITE_MAT, REVERSE_OFF_MAT, BROKEN_LIGHT_MAT,
+  HEADLIGHT_HDR_MAT, HEADLIGHT_OFF_MAT, TURN_AMBER_MAT,
+  TAILLIGHT_HDR_MAT, BRAKELIGHT_HDR_MAT, NITRO_FLAME_MAT,
+  ROAD_BEAM_POOL_MAT, SPARK_MAT, FIRE_OUTER_MAT, FIRE_INNER_MAT, CHARRED_MAT,
+  DRIVER_SKIN_MAT, DRIVER_HAIR_MAT, DRIVER_PLAYER_JACKET_MAT,
+  DRIVER_COP_MAT, DRIVER_CIV_MAT, HELMET_MAT
+]) {
+  SHARED_MATS.add(m);
+}
+
+// Fixed module-level object pools for smoke & spark particles (zero runtime GPU allocations!)
+const MAX_SMOKE_POOL = 48;
+const MAX_SPARK_POOL = 64;
+const SMOKE_POOL = [];
+const SPARK_POOL = [];
+
+function acquireSmokeParticle(scene) {
+  for (let i = 0; i < SMOKE_POOL.length; i++) {
+    if (!SMOKE_POOL[i].active) {
+      const slot = SMOKE_POOL[i];
+      if (slot.mesh.parent !== scene) scene.add(slot.mesh);
+      slot.active = true;
+      return slot;
+    }
+  }
+  if (SMOKE_POOL.length >= MAX_SMOKE_POOL) return null;
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(SMOKE_GEO, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+  const slot = { mesh, active: true, life: 0, maxLife: 0.7 };
+  SMOKE_POOL.push(slot);
+  return slot;
+}
+
+function acquireSparkParticle(scene) {
+  for (let i = 0; i < SPARK_POOL.length; i++) {
+    if (!SPARK_POOL[i].active) {
+      const slot = SPARK_POOL[i];
+      if (slot.mesh.parent !== scene) scene.add(slot.mesh);
+      slot.active = true;
+      return slot;
+    }
+  }
+  if (SPARK_POOL.length >= MAX_SPARK_POOL) return null;
+  const mesh = new THREE.Mesh(SPARK_GEO, SPARK_MAT);
+  mesh.visible = false;
+  scene.add(mesh);
+  const slot = { mesh, active: true, vx: 0, vy: 0, vz: 0, spin: 0, life: 0 };
+  SPARK_POOL.push(slot);
+  return slot;
 }
 
 export class Vehicle {
@@ -453,7 +579,8 @@ export class Vehicle {
 
     this.x = x;
     this.z = z;
-    this.y = 0.04;
+    this._lastGroundY = getGroundHeight(x, z);
+    this.y = this._lastGroundY + 0.04;
     this.yaw = yaw;
     this.vx = 0;
     this.vz = 0;
@@ -469,6 +596,22 @@ export class Vehicle {
     this.isBraking = false;
     this.isReversing = false;
 
+    // 5-speed transmission & RPM state
+    this.gear = 1; // -1 = Reverse, 0 = Neutral, 1..5 = forward gears
+    this.rpm = 0.14; // normalized 0.12 (idle) .. 1.0 (redline)
+    this.shiftTimer = 0; // clutch cut duration during upshift/downshift
+    this.gearTime = 0; // time spent pulling in current gear (1s -> 1.5s -> 2s -> 2s)
+    this.justShifted = 0; // 1 = upshift, -1 = downshift
+    this.justPoppedTire = false;
+
+    // Stunt ramp & airborne jump physics state (F7)
+    this.vy = 0;
+    this.airborne = false;
+    this.airTime = 0;
+    this.jumpStartX = 0;
+    this.jumpStartZ = 0;
+    this.lastRampName = '';
+
     this.halfW = this.spec.width * 0.5;
     this.halfL = this.spec.length * 0.5;
     this.boundingRadius = Math.hypot(this.halfW, this.halfL);
@@ -483,6 +626,7 @@ export class Vehicle {
     this.isNitroActive = false;
 
     this.exploded = false;
+    this.wreckAge = 0;
     this.isOnFire = false;
     this.burnTimer = 0;
     this.postExplodeFireTimer = 0;
@@ -493,6 +637,8 @@ export class Vehicle {
     this.isTraffic = false;
     this.isPolice = type === 'police';
     this.isMoto = !!this.spec.isMoto;
+    this.flatTires = this.isMoto ? [false, false] : [false, false, false, false];
+    this.flatTireCount = 0;
     this.sirenActive = false;
     this.sirenPhase = Math.random() * 6;
     this.isDrifting = false;
@@ -512,6 +658,7 @@ export class Vehicle {
 
     this.wheels = [];
     this.frontWheels = [];
+    this.wheelSusp = [];
     this.taillights = [];
     this.reverseLights = [];
     this.headlightLenses = [];
@@ -546,6 +693,25 @@ export class Vehicle {
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
     this.scene.add(this.mesh);
+
+    // Record per-instance geometries & materials before explode() can overwrite obj.material
+    this._ownedGeos = new Set();
+    this._ownedMats = new Set();
+    this.mesh.traverse((obj) => {
+      if (!obj.isMesh) return;
+      if (obj.geometry && !SHARED_GEOS.has(obj.geometry)) {
+        this._ownedGeos.add(obj.geometry);
+      }
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !SHARED_MATS.has(m)) this._ownedMats.add(m);
+        }
+      }
+    });
+    for (const m of [this.bodyMat, this.rearPoolMat, this.sirenRedMat, this.sirenBlueMat]) {
+      if (m && !SHARED_MATS.has(m)) this._ownedMats.add(m);
+    }
   }
 
   applyRespray() {
@@ -553,6 +719,8 @@ export class Vehicle {
     this.frontDamage = 0;
     this.rearDamage = 0;
     this.sideDamage = 0;
+    this.flatTires.fill(false);
+    this.flatTireCount = 0;
     this.nitro = NITRO_CONFIG.MAX;
     if (this.type !== 'taxi' && this.type !== 'police' && this.type !== 'colectivo' && this.type !== 'ambulance' && this.type !== 'firetruck') {
       const next = RESPRAY_PALETTE[Math.floor(Math.random() * RESPRAY_PALETTE.length)];
@@ -572,9 +740,46 @@ export class Vehicle {
     this.frontDamage = 0;
     this.rearDamage = 0;
     this.sideDamage = 0;
+    this.flatTires.fill(false);
+    this.flatTireCount = 0;
     this.nitro = NITRO_CONFIG.MAX;
     this._updateDamageVisuals();
     return true;
+  }
+
+  punctureTireAt(hitX, hitZ) {
+    if (this.exploded || this.wheelSusp.length === 0) return false;
+    const cosY = Math.cos(this.yaw);
+    const sinY = Math.sin(this.yaw);
+    let bestIdx = -1;
+    let bestDistSq = 1.25 * 1.25;
+    let bestWx = this.x;
+    let bestWz = this.z;
+
+    for (let i = 0; i < this.wheelSusp.length; i++) {
+      const ws = this.wheelSusp[i];
+      const wx = this.x + ws.lx * cosY + ws.lz * sinY;
+      const wz = this.z - ws.lx * sinY + ws.lz * cosY;
+      const dx = hitX - wx;
+      const dz = hitZ - wz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+        bestWx = wx;
+        bestWz = wz;
+      }
+    }
+
+    if (bestIdx >= 0 && !this.flatTires[bestIdx]) {
+      this.flatTires[bestIdx] = true;
+      this.flatTireCount++;
+      this.justPoppedTire = true;
+      this.bounceVel -= 1.2;
+      this._spawnSparks(8, bestWx, bestWz);
+      return true;
+    }
+    return false;
   }
 
   _buildMesh() {
@@ -582,11 +787,15 @@ export class Vehicle {
     const w = this.spec.width;
     const l = this.spec.length;
 
-    this.bodyMat = new THREE.MeshStandardMaterial({
+    const isGlossy = this.type === 'sport' || this.isMoto || this.type === 'compacto';
+    const isWorkTruck = this.type === 'pickup' || this.type === 'camion';
+    this.bodyMat = new THREE.MeshPhysicalMaterial({
       color: this.bodyColor,
-      roughness: this.type === 'sport' || this.isMoto ? 0.24 : 0.34,
-      metalness: this.type === 'sport' || this.isMoto ? 0.54 : 0.32,
-      envMapIntensity: 0.98
+      roughness: isGlossy ? 0.22 : isWorkTruck ? 0.38 : 0.30,
+      metalness: isGlossy ? 0.56 : isWorkTruck ? 0.26 : 0.36,
+      clearcoat: isGlossy ? 0.88 : isWorkTruck ? 0.42 : 0.72,
+      clearcoatRoughness: isGlossy ? 0.12 : 0.20,
+      envMapIntensity: 1.08
     });
 
     const shadowPlane = new THREE.Mesh(
@@ -611,6 +820,10 @@ export class Vehicle {
       this._buildFiretruckBody(this.bodyPivot, w, l);
     } else if (this.type === 'pickup') {
       this._buildPickupBody(this.bodyPivot, w, l);
+    } else if (this.type === 'compacto') {
+      this._buildCompactoBody(this.bodyPivot, w, l);
+    } else if (this.type === 'camion') {
+      this._buildCamionBody(this.bodyPivot, w, l);
     } else if (this.type === 'suv') {
       this._buildSuvBody(this.bodyPivot, w, l);
     } else if (this.type === 'sport') {
@@ -757,7 +970,7 @@ export class Vehicle {
     }
 
     // 5-Spoke Alloy Wheels with brake calipers + front steering pivots
-    const isBus = this.type === 'colectivo';
+    const isBus = this.type === 'colectivo' || this.type === 'camion';
     const tireGeo = isBus ? BUS_TIRE_GEO : TIRE_GEO;
     const rimGeo = isBus ? BUS_RIM_GEO : RIM_DISK_GEO;
     const wy = isBus ? 0.48 : 0.38;
@@ -792,6 +1005,15 @@ export class Vehicle {
       steerPivot.add(wheelGroup);
       g.add(steerPivot);
       this.wheels.push(wheelGroup);
+      this.wheelSusp.push({
+        pivot: steerPivot,
+        lx: wo.pos[0],
+        lz: wo.pos[2],
+        baseY: wo.pos[1],
+        offsetY: 0,
+        velY: 0,
+        lastGround: this._lastGroundY
+      });
       if (wo.front) this.frontWheels.push(steerPivot);
 
       if (!isBus) {
@@ -1103,9 +1325,8 @@ export class Vehicle {
       redB.position.set(-0.3, 1.68, -0.05);
       const blueB = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.19, 0.24), this.sirenBlueMat);
       blueB.position.set(0.3, 1.68, -0.05);
-      this.sirenPointLight = new THREE.PointLight(0xff2222, 0, 22, 1.8);
-      this.sirenPointLight.position.set(0, 2.25, -0.05);
-      g.add(stripe, barBase, redB, blueB, this.sirenPointLight);
+      this.sirenLightDesc = { x: 0, y: 2.3, z: 0, color: 0xff2222, intensity: 0, distance: 22 };
+      g.add(stripe, barBase, redB, blueB);
     }
   }
 
@@ -1206,6 +1427,111 @@ export class Vehicle {
     plateR.position.set(0, 0.72, -hl - 0.03);
     plateR.rotation.y = Math.PI;
     g.add(plateR);
+  }
+
+  _buildCompactoBody(g, w, l) {
+    const hl = l * 0.5;
+    // Nimble 2001 Argentine hatchback silhouette (Gol / 206 / Clio — short nose, steep rear hatch)
+    const lowerGeo = buildExtrudedProfile(
+      'compacto_lower_v1',
+      [
+        [-hl, 0.36],
+        [hl, 0.34],
+        [hl, 0.80],
+        [hl - 0.16, 0.96],
+        [hl * 0.36, 1.00],
+        [-hl + 0.06, 1.00],
+        [-hl, 0.88]
+      ],
+      w,
+      0.06
+    );
+    const body = new THREE.Mesh(lowerGeo, this.bodyMat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    this._addTransparentCabin(g, w, hl * 0.36, -hl + 0.12, 0.98, 1.44, this.bodyMat, true);
+    this._addDeformableHoodAndDents(g, w, 0.99, hl - 0.14, hl * 0.54);
+
+    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, 0.055, 0.18), this.bodyMat);
+    spoiler.position.set(0, 1.45, -hl + 0.14);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.50, 0.16, 0.07), DARK_TRIM_MAT);
+    grille.position.set(0, 0.66, hl + 0.01);
+    this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.20, 0.18), DARK_TRIM_MAT);
+    this.frontBumper.position.set(0, 0.42, hl + 0.05);
+    this.rearBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.22, 0.18), DARK_TRIM_MAT);
+    this.rearBumper.position.set(0, 0.43, -hl - 0.05);
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.22, 8), CHROME_MAT);
+    exhaust.rotation.x = Math.PI / 2;
+    exhaust.position.set(-w * 0.28, 0.34, -hl - 0.06);
+    const plateMat = makePlateMaterial(this.spec.plate);
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.20), plateMat);
+    plateR.position.set(0, 0.68, -hl - 0.02);
+    plateR.rotation.y = Math.PI;
+    g.add(spoiler, grille, this.frontBumper, this.rearBumper, exhaust, plateR);
+  }
+
+  _buildCamionBody(g, w, l) {
+    const hl = l * 0.5;
+    // Heavy Argentine urban freight truck (Mercedes-Benz 1114 / Cargo style)
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 0.28, l - 0.16), DARK_TRIM_MAT);
+    chassis.position.set(0, 0.62, 0);
+    chassis.castShadow = true;
+    g.add(chassis);
+
+    const cabLen = 2.05;
+    const cabCenterZ = hl - cabLen * 0.5 - 0.06;
+    const cabLower = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 0.92, cabLen), this.bodyMat);
+    cabLower.position.set(0, 1.14, cabCenterZ);
+    cabLower.castShadow = true;
+    cabLower.receiveShadow = true;
+    g.add(cabLower);
+
+    this._addTransparentCabin(g, w * 0.92, hl - 0.18, hl - cabLen, 1.56, 2.48, this.bodyMat, false);
+
+    const boxLen = l - cabLen - 0.38;
+    const boxCenterZ = -hl + boxLen * 0.5 + 0.08;
+    const cargoMat = new THREE.MeshStandardMaterial({ color: 0xe2e6ec, roughness: 0.52, metalness: 0.18 });
+    const cargoBox = new THREE.Mesh(new THREE.BoxGeometry(w, 2.18, boxLen), cargoMat);
+    cargoBox.position.set(0, 1.92, boxCenterZ);
+    cargoBox.castShadow = true;
+    cargoBox.receiveShadow = true;
+    g.add(cargoBox);
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, 0.24, boxLen - 0.12), this.bodyMat);
+    stripe.position.set(0, 1.72, boxCenterZ);
+    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.09, boxLen + 0.04), CHROME_MAT);
+    roofCap.position.set(0, 3.02, boxCenterZ);
+    const rearLatchL = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.85, 6), CHROME_MAT);
+    rearLatchL.position.set(-0.24, 1.9, -hl + 0.05);
+    const rearLatchR = rearLatchL.clone();
+    rearLatchR.position.x = 0.24;
+
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, 0.52, 0.09), CHROME_MAT);
+    grille.position.set(0, 1.14, hl - 0.02);
+    this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.28, 0.26), DARK_TRIM_MAT);
+    this.frontBumper.position.set(0, 0.62, hl + 0.06);
+    this.rearBumper = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 0.22, 0.20), DARK_TRIM_MAT);
+    this.rearBumper.position.set(0, 0.56, -hl - 0.04);
+    const fuelTank = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 1.15, 10), CHROME_MAT);
+    fuelTank.rotation.x = Math.PI / 2;
+    fuelTank.position.set(w * 0.44, 0.62, 0.35);
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.25, 8), CHROME_MAT);
+    stack.position.set(-w * 0.48, 1.92, hl - cabLen - 0.12);
+    const clearanceMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.6, 0.25) });
+    for (const cx of [-0.46, 0, 0.46]) {
+      const cl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 0.08), clearanceMat);
+      cl.position.set(cx, 2.52, hl - 0.22);
+      g.add(cl);
+    }
+
+    const plateMat = makePlateMaterial(this.spec.plate);
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.24), plateMat);
+    plateR.position.set(0, 0.72, -hl - 0.04);
+    plateR.rotation.y = Math.PI;
+
+    g.add(stripe, roofCap, rearLatchL, rearLatchR, grille, this.frontBumper, this.rearBumper, fuelTank, stack, plateR);
   }
 
   /**
@@ -1407,9 +1733,8 @@ export class Vehicle {
     lA.position.set(-0.34, 2.54, hl * 0.02);
     const lB = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.2, 0.24), this.sirenBlueMat);
     lB.position.set(0.34, 2.54, hl * 0.02);
-    this.sirenPointLight = new THREE.PointLight(0xff2a2a, 0, 22, 1.8);
-    this.sirenPointLight.position.set(0, 3.0, hl * 0.02);
-    g.add(barBase, lA, lB, this.sirenPointLight);
+    this.sirenLightDesc = { x: 0, y: 3.0, z: 0, color: 0xff2a2a, intensity: 0, distance: 22 };
+    g.add(barBase, lA, lB);
 
     this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.22, 0.22), CHROME_MAT);
     this.frontBumper.position.set(0, 0.48, hl + 0.06);
@@ -1482,9 +1807,8 @@ export class Vehicle {
     fA.position.set(-0.42, 2.72, hl - 0.85);
     const fB = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.22, 0.26), this.sirenBlueMat);
     fB.position.set(0.42, 2.72, hl - 0.85);
-    this.sirenPointLight = new THREE.PointLight(0xff2222, 0, 26, 1.7);
-    this.sirenPointLight.position.set(0, 3.25, hl - 0.85);
-    g.add(barBase, fA, fB, this.sirenPointLight);
+    this.sirenLightDesc = { x: 0, y: 3.25, z: 0, color: 0xff2222, intensity: 0, distance: 26 };
+    g.add(barBase, fA, fB);
 
     this.frontBumper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.28, 0.28), CHROME_MAT);
     this.frontBumper.position.set(0, 0.52, hl + 0.1);
@@ -1589,6 +1913,15 @@ export class Vehicle {
       pivot.add(wg);
       g.add(pivot);
       this.wheels.push(wg);
+      this.wheelSusp.push({
+        pivot,
+        lx: 0,
+        lz: wheelZ[i],
+        baseY: 0.34,
+        offsetY: 0,
+        velY: 0,
+        lastGround: this._lastGroundY
+      });
       if (i === 0) this.frontWheels.push(pivot);
     }
 
@@ -1598,13 +1931,11 @@ export class Vehicle {
 
   _spawnSmoke(colorHex, size = 0.55, offsetZ = 1.4) {
     if (this.smokeParticles.length > 16) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.5,
-      depthWrite: false
-    });
-    const m = new THREE.Mesh(SMOKE_GEO, mat);
+    const slot = acquireSmokeParticle(this.scene);
+    if (!slot) return;
+    const m = slot.mesh;
+    m.material.color.setHex(colorHex);
+    m.material.opacity = 0.5;
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
     m.position.set(
@@ -1613,8 +1944,10 @@ export class Vehicle {
       this.z + cosY * offsetZ + (Math.random() - 0.5) * 0.7
     );
     m.scale.setScalar(size);
-    this.scene.add(m);
-    this.smokeParticles.push({ mesh: m, life: 0.7, maxLife: 0.7 });
+    m.visible = true;
+    slot.life = 0.7;
+    slot.maxLife = 0.7;
+    this.smokeParticles.push(slot);
   }
 
   triggerLayDown(side = 1, slideSpd = 8) {
@@ -1648,19 +1981,22 @@ export class Vehicle {
   _spawnSparks(count = 6, wx = this.x, wz = this.z) {
     if (this.sparkParticles.length > 34) return;
     for (let i = 0; i < count; i++) {
+      const slot = acquireSparkParticle(this.scene);
+      if (!slot) break;
       const isDebris = i % 3 === 0;
-      const m = new THREE.Mesh(SPARK_GEO, isDebris ? DARK_TRIM_MAT : SPARK_MAT);
+      const m = slot.mesh;
+      m.material = isDebris ? DARK_TRIM_MAT : SPARK_MAT;
       if (isDebris) m.scale.set(1.9, 0.7, 2.2);
+      else m.scale.set(1, 1, 1);
+      m.rotation.set(0, 0, 0);
       m.position.set(wx + (Math.random() - 0.5) * 0.65, 0.52 + Math.random() * 0.45, wz + (Math.random() - 0.5) * 0.65);
-      this.scene.add(m);
-      this.sparkParticles.push({
-        mesh: m,
-        vx: (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5),
-        vy: (isDebris ? 2.8 : 2.2) + Math.random() * 5.2,
-        vz: (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5),
-        spin: isDebris ? (Math.random() - 0.5) * 16 : 0,
-        life: isDebris ? 0.55 + Math.random() * 0.35 : 0.32 + Math.random() * 0.22
-      });
+      m.visible = true;
+      slot.vx = (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5);
+      slot.vy = (isDebris ? 2.8 : 2.2) + Math.random() * 5.2;
+      slot.vz = (Math.random() - 0.5) * (isDebris ? 7.5 : 10.5);
+      slot.spin = isDebris ? (Math.random() - 0.5) * 16 : 0;
+      slot.life = isDebris ? 0.55 + Math.random() * 0.35 : 0.32 + Math.random() * 0.22;
+      this.sparkParticles.push(slot);
     }
   }
 
@@ -1785,6 +2121,7 @@ export class Vehicle {
   explode(onExplode = null) {
     if (this.exploded) return;
     this.exploded = true;
+    this.wreckAge = 0;
     this.isOnFire = true;
     this.burnTimer = 0;
     this.postExplodeFireTimer = 28.0;
@@ -1795,7 +2132,7 @@ export class Vehicle {
     this.isNitroActive = false;
     this.sirenActive = false;
     if (this.nitroFlame) this.nitroFlame.visible = false;
-    if (this.sirenPointLight) this.sirenPointLight.intensity = 0;
+    if (this.sirenLightDesc) this.sirenLightDesc.intensity = 0;
     if (this.roadLightPool) this.roadLightPool.visible = false;
     if (this.rearLightPool) this.rearLightPool.visible = false;
     if (this.driverMesh) this.driverMesh.visible = false;
@@ -1829,15 +2166,16 @@ export class Vehicle {
     // 4. Keep flames burning across the charred wreck!
     this._ensureFireGroup(true);
 
-    // 5. Big initial fireball sphere
-    const expGeo = new THREE.SphereGeometry(this.isMoto ? 2.1 : 3.2, 14, 12);
+    // 5. Big initial fireball sphere (reuses shared EXPLOSION_SPHERE_GEO — zero geometry allocation!)
     const expMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(3.6, 1.4, 0.25),
       transparent: true,
       opacity: 0.96
     });
-    this.explosionMesh = new THREE.Mesh(expGeo, expMat);
-    this.explosionMesh.position.set(this.x, 1.4, this.z);
+    this.explosionBaseScale = this.isMoto ? 2.1 : 3.2;
+    this.explosionMesh = new THREE.Mesh(EXPLOSION_SPHERE_GEO, expMat);
+    this.explosionMesh.position.set(this.x, this.y + 1.4, this.z);
+    this.explosionMesh.scale.setScalar(this.explosionBaseScale);
     this.scene.add(this.explosionMesh);
     this.explosionTimer = 0.8;
 
@@ -1845,7 +2183,8 @@ export class Vehicle {
     if (cb) cb(this);
   }
 
-  updatePhysics(dt, controls, collisions, onCrash = null) {
+  updatePhysics(dt, controls, collisions, onCrash = null, rainStrength = 0) {
+    this.justShifted = 0;
     this._updateFX(dt);
 
     // Animate burning fire flames (both pre-explosion engine fire AND post-explosion charred wreck fire!)
@@ -1865,10 +2204,13 @@ export class Vehicle {
 
     // Post-explosion charred wreck physics: finish bounce landing, slow slide, burn & emit black smoke!
     if (this.exploded) {
+      this.wreckAge += dt;
       this.vx *= Math.exp(-4.5 * dt);
       this.vz *= Math.exp(-4.5 * dt);
       this.x += this.vx * dt;
       this.z += this.vz * dt;
+      const wreckTargetY = getGroundHeight(this.x, this.z) + (this.isMoto ? -0.04 : -0.18);
+      this.y += (wreckTargetY - this.y) * Math.min(1, dt * 16);
       this.bounceVel -= 18 * dt;
       this.bounceY += this.bounceVel * dt;
       if (this.bounceY < 0) {
@@ -1945,6 +2287,8 @@ export class Vehicle {
       }
       this.rollAngle += (this.motoLaySide * 1.38 - this.rollAngle) * Math.min(1, dt * 11);
       this.pitchAngle *= Math.exp(-8 * dt);
+      const layGroundY = getGroundHeight(this.x, this.z) + 0.04;
+      this.y += (layGroundY - this.y) * Math.min(1, dt * 18);
       this.mesh.position.set(this.x, this.y, this.z);
       this.mesh.rotation.y = this.yaw;
       if (this.bodyPivot) {
@@ -2037,16 +2381,121 @@ export class Vehicle {
     }
 
     const prevSpeed = fwdSpeed;
-    if (throttle > 0.05) {
-      if (fwdSpeed < -0.5) {
-        fwdSpeed += this.spec.brake * dt;
+    // F1: Rain & Campo Pampeano surface traction/braking modifiers
+    const rain = rainStrength > 0 ? Math.min(1, rainStrength) : 0;
+    const rainGripMult = 1 - rain * 0.18;
+    const rainBrakeMult = 1 - rain * 0.10;
+    const inCampo = this.x < -296;
+    const isStreetCar =
+      this.type === 'sedan' ||
+      this.type === 'taxi' ||
+      this.type === 'sport' ||
+      this.type === 'compacto' ||
+      this.type === 'colectivo';
+    const campoGripMult = inCampo && isStreetCar ? 0.84 : 1.0;
+    const campoSpeedMult = inCampo && isStreetCar ? 0.86 : 1.0;
+
+    const flatSpeedMult = this.flatTireCount > 0 ? 1 - this.flatTireCount * 0.10 : 1.0;
+    const effectiveMaxSpeed =
+      this.spec.maxSpeed *
+      (this.isNitroActive ? NITRO_CONFIG.MAX_SPEED_MULT : 1.0) *
+      flatSpeedMult *
+      campoSpeedMult;
+
+    // Realistic 5-speed transmission: each gear has its own speed ceiling & pull duration
+    // (1st: ~1.0s -> 24%, 2nd: ~1.5s -> 46%, 3rd: ~2.0s -> 68%, 4th: ~2.0s -> 86%, 5th: ~2.5s -> 100%)
+    let gearAccel = this.spec.accel;
+    let gearMaxSpeed = effectiveMaxSpeed;
+    let targetRpm = 0.14;
+
+    if (fwdSpeed < -0.4) {
+      this.gear = -1;
+      this.gearTime = 0;
+      this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+      targetRpm = 0.16 + Math.min(0.84, (Math.abs(fwdSpeed) / Math.max(1, this.spec.maxSpeed * 0.35)) * 0.84);
+    } else if (Math.abs(fwdSpeed) < 0.35 && Math.abs(throttle) < 0.05) {
+      this.gear = 0;
+      this.gearTime = 0;
+      this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+      targetRpm = 0.14;
+    } else {
+      if (this.gear <= 0) {
+        this.gear = 1;
+        this.gearTime = 0;
+      }
+      const ratio = Math.max(0, fwdSpeed) / Math.max(1, effectiveMaxSpeed);
+      const gTop = GEAR_TOP[this.gear];
+      const gFloor = GEAR_FLOOR[this.gear];
+
+      if (this.shiftTimer > 0) {
+        this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+        gearAccel = 0; // True clutch cut during shift
       } else {
-        const boost = this.isNitroActive ? NITRO_CONFIG.BOOST_ACCEL : 0;
-        fwdSpeed += (this.spec.accel * throttle + boost) * dt;
+        if (throttle > 0.15) {
+          this.gearTime += dt;
+        }
+        // Upshift ONLY when speed truly reaches the top of the current gear (never past 5th!)
+        if (this.gear < 5 && throttle > 0.15 && ratio >= gTop - 0.012) {
+          this.gear++;
+          this.gearTime = 0;
+          this.shiftTimer = 0.15;
+          this.justShifted = 1;
+          this.rpm = Math.max(0.36, this.rpm - 0.44);
+          this.pitchAngle += 0.028;
+          this.bounceVel -= 0.2;
+          gearAccel = 0;
+        } else if (this.gear > 1 && ratio < GEAR_DOWN[this.gear]) {
+          // Automatic downshift when slowing down
+          this.gear--;
+          this.gearTime = 0;
+          this.shiftTimer = 0.09;
+          this.justShifted = -1;
+          this.rpm = Math.min(0.82, this.rpm + 0.18);
+          gearAccel = 0;
+        } else {
+          // Calibrate acceleration to exact gear span & duration, with snappy low-end launch punch
+          const prevTop = this.gear === 1 ? 0 : GEAR_TOP[this.gear - 1];
+          const spanSpeed = Math.max(2.0, (GEAR_TOP[this.gear] - prevTop) * effectiveMaxSpeed);
+          const dur = GEAR_DURATION[this.gear];
+          const perfFactor = Math.max(0.86, Math.min(1.22, this.spec.accel / 14.5));
+          const launchPunch = this.gear === 1 && ratio < 0.16 ? 1.28 : this.gear === 2 && ratio < 0.38 ? 1.12 : 1.0;
+          gearAccel = (spanSpeed / dur) * perfFactor * launchPunch;
+        }
+      }
+
+      gearMaxSpeed = effectiveMaxSpeed * GEAR_TOP[this.gear];
+      const curFloor = GEAR_FLOOR[this.gear];
+      const curTop = GEAR_TOP[this.gear];
+      const speedBandFrac = Math.max(0, Math.min(1, (ratio - curFloor) / Math.max(0.05, curTop - curFloor)));
+      const throttleRev =
+        throttle > 0.05
+          ? throttle * (0.04 + (this.isNitroActive ? 0.05 : 0) + (rain > 0.3 && this.gear <= 2 ? 0.04 : 0))
+          : 0;
+      targetRpm = Math.min(
+        1.0,
+        (this.gear === 1 ? 0.14 + speedBandFrac * 0.83 : 0.34 + speedBandFrac * 0.63) + throttleRev
+      );
+    }
+
+    const rpmSmooth = targetRpm < this.rpm ? 12.0 : this.shiftTimer > 0 ? 3.5 : 8.5;
+    this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * rpmSmooth);
+    this.rpm = Math.max(0.12, Math.min(1.0, this.rpm));
+
+    if (this.airborne) {
+      // Preserve ballistic momentum mid-air with minimal air drag
+      fwdSpeed *= Math.exp(-0.18 * dt);
+    } else if (throttle > 0.05) {
+      if (fwdSpeed < -0.5) {
+        fwdSpeed += this.spec.brake * rainBrakeMult * dt;
+      } else if (this.shiftTimer <= 0) {
+        const boost = this.isNitroActive ? NITRO_CONFIG.BOOST_ACCEL * 0.55 : 0;
+        const nextSpd = fwdSpeed + (gearAccel * throttle + boost) * dt;
+        // Never exceed current gear's mechanical rev-limiter ceiling while accelerating
+        fwdSpeed = Math.min(nextSpd, gearMaxSpeed);
       }
     } else if (throttle < -0.05) {
       if (fwdSpeed > 0.5) {
-        fwdSpeed -= this.spec.brake * dt;
+        fwdSpeed -= this.spec.brake * rainBrakeMult * dt;
       } else {
         fwdSpeed += this.spec.accel * 0.52 * throttle * dt;
       }
@@ -2055,23 +2504,28 @@ export class Vehicle {
       if (Math.abs(fwdSpeed) < 0.08) fwdSpeed = 0;
     }
 
-    if (handbrake) fwdSpeed *= Math.exp(-2.8 * dt);
+    if (handbrake && !this.airborne) fwdSpeed *= Math.exp(-2.8 * rainBrakeMult * dt);
 
-    const topSpeed = this.spec.maxSpeed * (this.isNitroActive ? NITRO_CONFIG.MAX_SPEED_MULT : 1.0);
-    fwdSpeed = Math.max(-this.spec.maxSpeed * 0.4, Math.min(topSpeed, fwdSpeed));
+    fwdSpeed = Math.max(-this.spec.maxSpeed * 0.4, Math.min(effectiveMaxSpeed, fwdSpeed));
 
     const speedFactor = Math.min(1, Math.abs(fwdSpeed) / 5.0);
     const dirSign = fwdSpeed >= -0.1 ? 1 : -1;
+    let effectiveSteer = this.airborne ? steer * 0.18 : steer;
+    if (!this.isMoto && !this.airborne && this.flatTireCount > 0) {
+      const flatLeft = (this.flatTires[0] ? 1 : 0) + (this.flatTires[2] ? 1 : 0);
+      const flatRight = (this.flatTires[1] ? 1 : 0) + (this.flatTires[3] ? 1 : 0);
+      effectiveSteer += (flatRight - flatLeft) * 0.22;
+    }
     if (this.isMoto) {
       // Authentic Motorcycle Physics: progressive counter-steering lean drives agile cornering & high-speed stability!
       const speedStab = Math.max(0.56, 1.0 - Math.max(0, Math.abs(fwdSpeed) - 12) * 0.022);
-      const targetLean = steer * speedFactor * 0.56 * dirSign;
+      const targetLean = effectiveSteer * speedFactor * 0.56 * dirSign;
       this.motoLean += (targetLean - this.motoLean) * Math.min(1, dt * 8.5);
-      const leanTurn = (steer * 0.45 + (this.motoLean / 0.56) * 0.65) * this.spec.turnRate * speedStab * speedFactor * dirSign;
+      const leanTurn = (effectiveSteer * 0.45 + (this.motoLean / 0.56) * 0.65) * this.spec.turnRate * speedStab * speedFactor * dirSign;
       this.yaw -= leanTurn * (handbrake ? 1.24 : 1.0) * dt;
     } else {
       const steerBoost = handbrake ? 1.32 : 1.0;
-      this.yaw -= steer * this.spec.turnRate * steerBoost * speedFactor * dirSign * dt;
+      this.yaw -= effectiveSteer * this.spec.turnRate * steerBoost * speedFactor * dirSign * dt;
     }
 
     if (Math.abs(this.angularVel) > 0.005) {
@@ -2081,7 +2535,10 @@ export class Vehicle {
       this.angularVel = 0;
     }
 
-    const activeGrip = handbrake ? this.spec.driftGrip : this.spec.grip;
+    const flatGripMult = this.flatTireCount > 0 ? 1 - this.flatTireCount * 0.14 : 1.0;
+    const activeGrip = this.airborne
+      ? 0.45
+      : (handbrake ? this.spec.driftGrip : this.spec.grip) * flatGripMult * rainGripMult * campoGripMult;
     latSpeed *= Math.exp(-activeGrip * dt);
 
     const newFwdX = Math.sin(this.yaw);
@@ -2095,42 +2552,57 @@ export class Vehicle {
     this.vz = preImpactVz;
     this.speed = fwdSpeed;
 
-    this.isDrifting = !this.isMoto && (Math.abs(latSpeed) > 3.2 || (handbrake && Math.abs(fwdSpeed) > 8));
+    this.isDrifting = !this.isMoto && !this.airborne && (Math.abs(latSpeed) > 3.2 || (handbrake && Math.abs(fwdSpeed) > 8));
 
-    this.x += this.vx * dt;
-    this.z += this.vz * dt;
+    // F4: Sub-stepping CCD anti-tunneling for high-speed vehicles
+    const subSteps = Math.hypot(this.vx, this.vz) * dt > 0.72 ? 2 : 1;
+    const subDt = dt / subSteps;
+    let impactHandled = false;
 
-    const res = collisions.resolveVehicle(this.x, this.z, this.yaw, this.halfW, this.halfL);
-    if (res.hit) {
-      this.x = res.x;
-      this.z = res.z;
+    for (let step = 0; step < subSteps; step++) {
+      this.x += this.vx * subDt;
+      this.z += this.vz * subDt;
 
-      const vn = this.vx * res.normalX + this.vz * res.normalZ;
-      if (vn < 0) {
-        const impactSpeed = -vn;
-        this.vx -= 1.34 * vn * res.normalX;
-        this.vz -= 1.34 * vn * res.normalZ;
-        this.vx *= 0.72;
-        this.vz *= 0.72;
-        this.lastImpactTime = performance.now();
+      const res = collisions.resolveVehicle(this.x, this.z, this.yaw, this.halfW, this.halfL);
+      if (res.hit) {
+        this.x = res.x;
+        this.z = res.z;
 
-        if (impactSpeed > 4.2) {
-          // Determine whether hit was front, rear, or side for realistic chassis jolt & deformation!
-          const dotFwd = res.normalX * newFwdX + res.normalZ * newFwdZ;
-          const hitZone = dotFwd < -0.45 ? 'front' : dotFwd > 0.45 ? 'rear' : 'side';
-          this.applyCrashJolt(res.normalX, res.normalZ, impactSpeed);
-          this._spawnSparks(Math.min(12, Math.max(4, Math.floor(impactSpeed * 0.55))), this.x - res.normalX * this.halfW, this.z - res.normalZ * this.halfW);
-          if (impactSpeed > 5.8) {
-            const dmg = (impactSpeed - 5.2) * 2.15;
-            this.takeDamage(dmg, onCrash ? () => onCrash(this, 'explode') : null, hitZone);
+        const vn = this.vx * res.normalX + this.vz * res.normalZ;
+        if (vn < 0) {
+          const impactSpeed = -vn;
+          this.vx -= 1.34 * vn * res.normalX;
+          this.vz -= 1.34 * vn * res.normalZ;
+          this.vx *= 0.72;
+          this.vz *= 0.72;
+          this.lastImpactTime = performance.now();
+
+          if (!impactHandled) {
+            impactHandled = true;
+            if (impactSpeed > 4.2) {
+              // Determine whether hit was front, rear, or side for realistic chassis jolt & deformation!
+              const dotFwd = res.normalX * newFwdX + res.normalZ * newFwdZ;
+              const hitZone = dotFwd < -0.45 ? 'front' : dotFwd > 0.45 ? 'rear' : 'side';
+              this.applyCrashJolt(res.normalX, res.normalZ, impactSpeed);
+              this._spawnSparks(Math.min(12, Math.max(4, Math.floor(impactSpeed * 0.55))), this.x - res.normalX * this.halfW, this.z - res.normalZ * this.halfW);
+              if (impactSpeed > 5.8) {
+                const dmg = (impactSpeed - 5.2) * 2.15;
+                this.takeDamage(dmg, onCrash ? () => onCrash(this, 'explode') : null, hitZone);
+              }
+              // Violent Motorcycle Wall Crash -> EJECT RIDER FLYING OVER THE HANDLEBARS!
+              if (this.isMoto && !this.riderEjected && (this.driver || this.isTraffic) && impactSpeed > 11.2) {
+                const launchVx = preImpactVx * 0.78 + res.normalX * (impactSpeed * 0.35);
+                const launchVz = preImpactVz * 0.78 + res.normalZ * (impactSpeed * 0.35);
+                if (onCrash) onCrash(this, 'moto_eject', impactSpeed, { launchVx, launchVz, normalX: res.normalX, normalZ: res.normalZ });
+              }
+              if (onCrash) onCrash(this, 'impact', impactSpeed);
+            } else if (impactSpeed > 1.0) {
+              if (impactSpeed > 2.4) {
+                this._spawnSparks(2 + (Math.random() < 0.5 ? 1 : 0), this.x - res.normalX * this.halfW, this.z - res.normalZ * this.halfW);
+              }
+              if (onCrash) onCrash(this, 'impact', impactSpeed);
+            }
           }
-          // Violent Motorcycle Wall Crash -> EJECT RIDER FLYING OVER THE HANDLEBARS!
-          if (this.isMoto && !this.riderEjected && (this.driver || this.isTraffic) && impactSpeed > 11.2) {
-            const launchVx = preImpactVx * 0.78 + res.normalX * (impactSpeed * 0.35);
-            const launchVz = preImpactVz * 0.78 + res.normalZ * (impactSpeed * 0.35);
-            if (onCrash) onCrash(this, 'moto_eject', impactSpeed, { launchVx, launchVz, normalX: res.normalX, normalZ: res.normalZ });
-          }
-          if (onCrash) onCrash(this, 'impact', impactSpeed);
         }
       }
     }
@@ -2148,21 +2620,169 @@ export class Vehicle {
       this.motoHandlebar.rotation.y = -this.steerVisual * 0.38;
     }
 
-    // Realistic suspension pitch (moto wheelie lift / brake stoppie dive), lean banking & bump spring!
-    const accelG = (fwdSpeed - prevSpeed) / Math.max(0.008, dt);
-    let targetPitch, targetRoll;
-    if (this.isMoto) {
-      const wheelieLift = this.isNitroActive ? -0.24 : (throttle > 0.7 && fwdSpeed > 2 && fwdSpeed < 15 ? -0.15 : 0);
-      const stoppieDive = this.isBraking && fwdSpeed > 4 ? 0.14 : 0;
-      targetPitch = Math.max(-0.28, Math.min(0.18, -accelG * 0.0075 + wheelieLift + stoppieDive));
-      targetRoll = Math.max(-0.56, Math.min(0.56, this.motoLean));
+    // Independent 4-Wheel / 2-Wheel Suspension System (per-wheel ground sampling, spring-damper travel & chassis pitch/roll!)
+    let terrainPitch = 0;
+    let terrainRoll = 0;
+    let targetVehY = this._lastGroundY + 0.04;
+    const nSusp = this.wheelSusp.length;
+    if (nSusp >= 2) {
+      const sY = Math.sin(this.yaw);
+      const cY = Math.cos(this.yaw);
+      let hSum = 0;
+      let curbThump = 0;
+
+      // Sample exact ground elevation independently under every wheel!
+      for (let i = 0; i < nSusp; i++) {
+        const ws = this.wheelSusp[i];
+        const wx = this.x + ws.lx * cY + ws.lz * sY;
+        const wz = this.z - ws.lx * sY + ws.lz * cY;
+        const h = getGroundHeight(wx, wz);
+        if (!this.airborne && Math.abs(h - ws.lastGround) > 0.12 && Math.abs(fwdSpeed) > 1.5) {
+          curbThump += h > ws.lastGround ? 0.55 : -0.38;
+        }
+        if (!this.airborne && this.flatTires[i] && Math.abs(fwdSpeed) > 6.5 && Math.random() < 0.25) {
+          this._spawnSparks(1, wx, wz);
+        }
+        ws._curH = h;
+        ws.lastGround = h;
+        hSum += h;
+      }
+
+      const avgGround = hSum / nSusp;
+      this._lastGroundY = avgGround;
+      targetVehY = avgGround + 0.04;
+
+      if (curbThump !== 0) {
+        this.bounceVel += Math.max(-1.4, Math.min(1.6, curbThump));
+      }
+
+      if (this.isMoto && nSusp === 2) {
+        const hF = this.wheelSusp[0]._curH;
+        const hR = this.wheelSusp[1]._curH;
+        terrainPitch = -Math.atan2(hF - hR, 1.5);
+      } else if (nSusp === 4) {
+        // wheelSusp order: 0=FL (-x,+z), 1=FR (+x,+z), 2=RL (-x,-z), 3=RR (+x,-z)
+        const hFL = this.wheelSusp[0]._curH;
+        const hFR = this.wheelSusp[1]._curH;
+        const hRL = this.wheelSusp[2]._curH;
+        const hRR = this.wheelSusp[3]._curH;
+        const frontAvg = (hFL + hFR) * 0.5;
+        const rearAvg = (hRL + hRR) * 0.5;
+        const leftAvg = (hFL + hRL) * 0.5;
+        const rightAvg = (hFR + hRR) * 0.5;
+
+        const wheelBase = Math.max(1.2, (this.spec.length || 4.5) * 0.62);
+        const trackWidth = Math.max(0.8, (this.spec.width || 1.9) * 0.94);
+        terrainPitch = -Math.atan2(frontAvg - rearAvg, wheelBase);
+        terrainRoll = Math.atan2(rightAvg - leftAvg, trackWidth);
+      }
     } else {
-      targetPitch = Math.max(-0.055, Math.min(0.06, -accelG * 0.0022));
-      targetRoll = Math.max(-0.085, Math.min(0.085, (latSpeed * 0.009) - steer * speedFactor * 0.032));
+      const groundY = getGroundHeight(this.x, this.z);
+      this._lastGroundY = groundY;
+      targetVehY = groundY + 0.04;
     }
 
-    this.pitchAngle += (targetPitch - this.pitchAngle) * Math.min(1, dt * 10);
-    this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, dt * 9);
+    // F7: Stunt Ramp OBB Climbing, Launch & Airborne Ballistic Physics
+    let onRamp = false;
+    if (!this.airborne) {
+      for (let i = 0; i < STUNT_RAMPS.length; i++) {
+        const ramp = STUNT_RAMPS[i];
+        const dx = this.x - ramp.x;
+        const dz = this.z - ramp.z;
+        if (dx * dx + dz * dz > 64) continue;
+        const sinR = Math.sin(ramp.yaw);
+        const cosR = Math.cos(ramp.yaw);
+        const lz = dx * sinR + dz * cosR;
+        const lx = dx * cosR - dz * sinR;
+        if (Math.abs(lx) < ramp.width * 0.55 && Math.abs(lz) < ramp.length * 0.55) {
+          onRamp = true;
+          const rampFrac = Math.max(0, Math.min(1, (lz + ramp.length * 0.5) / ramp.length));
+          const rampH = rampFrac * ramp.height;
+          this.y += (targetVehY + rampH - this.y) * Math.min(1, dt * 24);
+
+          const align = newFwdX * sinR + newFwdZ * cosR;
+          terrainPitch = -Math.atan2(ramp.height, ramp.length) * align;
+
+          if (lz > ramp.length * 0.36 && fwdSpeed > 10.5 && align > 0.35) {
+            this.airborne = true;
+            this.vy = Math.min(11.5, fwdSpeed * 0.35);
+            this.airTime = 0;
+            this.jumpStartX = this.x;
+            this.jumpStartZ = this.z;
+            this.lastRampName = ramp.name;
+          }
+          break;
+        }
+      }
+    }
+
+    if (this.airborne) {
+      this.vy -= 19.5 * dt;
+      this.y += this.vy * dt;
+      this.airTime += dt;
+      if (this.y <= targetVehY) {
+        this.y = targetVehY;
+        this.bounceVel = -Math.min(2.6, Math.abs(this.vy) * 0.25);
+        this.airborne = false;
+        this.vy = 0;
+        if (this.airTime > 0.45) {
+          const jumpDist = Math.hypot(this.x - this.jumpStartX, this.z - this.jumpStartZ);
+          if (jumpDist >= 16) {
+            onCrash?.(this, 'stunt_land', jumpDist, { rampName: this.lastRampName });
+          }
+        }
+      }
+    } else if (!onRamp) {
+      this.y += (targetVehY - this.y) * Math.min(1, dt * 18);
+    }
+
+    // Per-wheel Hooke's law spring-damper travel (droop slightly while airborne)
+    if (this.isMoto && nSusp === 2) {
+      for (let i = 0; i < 2; i++) {
+        const ws = this.wheelSusp[i];
+        const planeY = (this.y - 0.04) - ws.lz * Math.sin(terrainPitch);
+        const flatDrop = this.flatTires[i] ? -0.14 : 0;
+        const targetOff = this.airborne
+          ? -0.14
+          : Math.max(-0.24, Math.min(0.14, (ws._curH - planeY) + flatDrop));
+        ws.velY += ((targetOff - ws.offsetY) * 150 - ws.velY * 18) * dt;
+        ws.offsetY = Math.max(-0.24, Math.min(0.14, ws.offsetY + ws.velY * dt));
+        ws.pivot.position.y = ws.baseY + ws.offsetY;
+      }
+    } else if (nSusp === 4) {
+      const baseGround = this.y - 0.04;
+      for (let i = 0; i < 4; i++) {
+        const ws = this.wheelSusp[i];
+        const flatDrop = this.flatTires[i] ? -0.14 : 0;
+        const targetOff = this.airborne
+          ? -0.18
+          : onRamp
+            ? flatDrop
+            : Math.max(-0.34, Math.min(0.22, (ws._curH - baseGround) + flatDrop));
+        ws.velY += ((targetOff - ws.offsetY) * 145 - ws.velY * 17) * dt;
+        ws.offsetY = Math.max(-0.34, Math.min(0.22, ws.offsetY + ws.velY * dt));
+        ws.pivot.position.y = ws.baseY + ws.offsetY;
+      }
+    }
+
+    // Realistic suspension pitch (airborne nose arc, moto wheelie/stoppie, terrain/ramp slope), lean banking & bump spring!
+    const accelG = (fwdSpeed - prevSpeed) / Math.max(0.008, dt);
+    let targetPitch, targetRoll;
+    if (this.airborne) {
+      targetPitch = Math.max(-0.36, Math.min(0.32, -this.vy * 0.032));
+      targetRoll = this.isMoto ? Math.max(-0.56, Math.min(0.56, this.motoLean * 0.5)) : 0;
+    } else if (this.isMoto) {
+      const wheelieLift = this.isNitroActive ? -0.24 : (throttle > 0.7 && fwdSpeed > 2 && fwdSpeed < 15 ? -0.15 : 0);
+      const stoppieDive = this.isBraking && fwdSpeed > 4 ? 0.14 : 0;
+      targetPitch = Math.max(-0.34, Math.min(0.26, -accelG * 0.0075 + wheelieLift + stoppieDive + terrainPitch));
+      targetRoll = Math.max(-0.56, Math.min(0.56, this.motoLean));
+    } else {
+      targetPitch = Math.max(-0.24, Math.min(0.24, -accelG * 0.0022 + terrainPitch));
+      targetRoll = Math.max(-0.28, Math.min(0.28, (latSpeed * 0.009) - steer * speedFactor * 0.032 + terrainRoll));
+    }
+
+    this.pitchAngle += (targetPitch - this.pitchAngle) * Math.min(1, dt * 11);
+    this.rollAngle += (targetRoll - this.rollAngle) * Math.min(1, dt * 10);
 
     // Damped spring suspension bounce
     this.bounceVel += (-this.bounceY * 65 - this.bounceVel * 9.5) * dt;
@@ -2186,24 +2806,30 @@ export class Vehicle {
         if (flashA) {
           this.sirenRedMat.color.setRGB(3.2, 0.25, 0.25);
           this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.25);
-          if (this.sirenPointLight) {
-            this.sirenPointLight.color.setHex(0xff2626);
-            this.sirenPointLight.intensity = 4.8;
+          if (this.sirenLightDesc) {
+            this.sirenLightDesc.x = this.x;
+            this.sirenLightDesc.y = this.y + (isFire ? 3.25 : isAmb ? 3.0 : 2.3);
+            this.sirenLightDesc.z = this.z;
+            this.sirenLightDesc.color = 0xff2626;
+            this.sirenLightDesc.intensity = 4.8;
           }
         } else {
           this.sirenRedMat.color.setRGB(0.35, 0.06, 0.06);
           if (isAmb) this.sirenBlueMat.color.setRGB(0.25, 2.8, 1.15);
           else if (isFire) this.sirenBlueMat.color.setRGB(3.0, 2.8, 2.4);
           else this.sirenBlueMat.color.setRGB(0.25, 1.35, 3.4);
-          if (this.sirenPointLight) {
-            this.sirenPointLight.color.setHex(isAmb ? 0x26e88a : isFire ? 0xfff0cc : 0x2b8eff);
-            this.sirenPointLight.intensity = 4.8;
+          if (this.sirenLightDesc) {
+            this.sirenLightDesc.x = this.x;
+            this.sirenLightDesc.y = this.y + (isFire ? 3.25 : isAmb ? 3.0 : 2.3);
+            this.sirenLightDesc.z = this.z;
+            this.sirenLightDesc.color = isAmb ? 0x26e88a : isFire ? 0xfff0cc : 0x2b8eff;
+            this.sirenLightDesc.intensity = 4.8;
           }
         }
       } else {
         this.sirenRedMat.color.setRGB(0.35, 0.06, 0.06);
         this.sirenBlueMat.color.setRGB(0.08, 0.14, 0.28);
-        if (this.sirenPointLight) this.sirenPointLight.intensity = 0;
+        if (this.sirenLightDesc) this.sirenLightDesc.intensity = 0;
       }
     }
 
@@ -2216,6 +2842,9 @@ export class Vehicle {
       } else if (this.isDrifting) {
         this._spawnSmoke(0xc2cad6, 0.44, -this.halfL * 0.72);
         this.smokeTimer = 0.09;
+      } else if ((this.type === 'camion' || this.type === 'colectivo') && throttle > 0.5 && Math.abs(fwdSpeed) > 2.5) {
+        this._spawnSmoke(0x3a3e46, 0.34, -this.halfL * 0.78);
+        this.smokeTimer = 0.26;
       }
     }
   }
@@ -2225,8 +2854,8 @@ export class Vehicle {
       const p = this.smokeParticles[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        p.mesh.material.dispose();
+        p.mesh.visible = false;
+        p.active = false;
         this.smokeParticles.splice(i, 1);
       } else {
         p.mesh.position.y += dt * 2.4;
@@ -2239,7 +2868,8 @@ export class Vehicle {
       const s = this.sparkParticles[i];
       s.life -= dt;
       if (s.life <= 0) {
-        this.scene.remove(s.mesh);
+        s.mesh.visible = false;
+        s.active = false;
         this.sparkParticles.splice(i, 1);
       } else {
         s.vy -= 15.5 * dt;
@@ -2257,13 +2887,12 @@ export class Vehicle {
       this.explosionTimer -= dt;
       if (this.explosionTimer <= 0) {
         this.scene.remove(this.explosionMesh);
-        this.explosionMesh.geometry.dispose();
         this.explosionMesh.material.dispose();
         this.explosionMesh = null;
       } else {
-        const t = 1 - this.explosionTimer / 0.75;
-        this.explosionMesh.scale.setScalar(1 + t * 2.5);
-        this.explosionMesh.material.opacity = (1 - t) * 0.92;
+        const t = 1 - this.explosionTimer / 0.8;
+        this.explosionMesh.scale.setScalar((this.explosionBaseScale || 3.0) * (1 + t * 2.2));
+        this.explosionMesh.material.opacity = Math.max(0, (1 - t) * 0.92);
       }
     }
   }
@@ -2409,22 +3038,35 @@ export class Vehicle {
 
       if (onCrash) onCrash(a, 'impact', impactSpeed);
       if (onCrash) onCrash(b, 'impact', impactSpeed);
+    } else if (impactSpeed > 1.0) {
+      if (onCrash) onCrash(a, 'impact', impactSpeed);
+      if (onCrash) onCrash(b, 'impact', impactSpeed);
     }
   }
 
   dispose() {
     this.scene.remove(this.mesh);
+    if (this._ownedGeos) {
+      for (const geo of this._ownedGeos) geo.dispose();
+      this._ownedGeos.clear();
+    }
+    if (this._ownedMats) {
+      for (const mat of this._ownedMats) mat.dispose();
+      this._ownedMats.clear();
+    }
     for (const p of this.smokeParticles) {
-      this.scene.remove(p.mesh);
-      p.mesh.material.dispose();
+      p.mesh.visible = false;
+      p.active = false;
     }
     this.smokeParticles = [];
     for (const s of this.sparkParticles) {
-      this.scene.remove(s.mesh);
+      s.mesh.visible = false;
+      s.active = false;
     }
     this.sparkParticles = [];
     if (this.explosionMesh) {
       this.scene.remove(this.explosionMesh);
+      this.explosionMesh.material.dispose();
       this.explosionMesh = null;
     }
   }

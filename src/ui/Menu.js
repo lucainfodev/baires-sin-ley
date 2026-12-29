@@ -1,5 +1,8 @@
 import { MISSIONS_DATA } from '../gameplay/MissionsData.js';
-import { LANDMARKS } from '../world/CityBuilder.js';
+import { LANDMARKS, STUNT_RAMPS } from '../world/CityBuilder.js';
+import { SUBWAY_STATIONS } from '../world/SubwaySystem.js';
+
+const SETTINGS_KEY = 'baires_sin_ley_settings_v1';
 
 /**
  * AAA Game Menu System for BAIRES: SIN LEY:
@@ -19,20 +22,58 @@ export class Menu {
     this.activePauseTab = 'map';  // 'map' | 'settings' | 'progress' | 'controls'
     this.focusedNavIndex = 0;
 
-    // Synced settings state reflected across both Title & Pause settings controls
+    // Custom Tactical Map GPS Pin (B1)
+    this.customGpsPin = null;
+    this.onCustomGpsChange = callbacks?.onCustomGpsChange || null;
+    this._lastPauseSnapshot = null;
+
+    // Synced settings state persisted across sessions in localStorage
     this.settings = {
       quality: 'medium',
       time: 'auto',
       weather: 'auto',
       fps: false,
-      muted: false
+      muted: false,
+      sfxVol: 85,
+      radioVol: 75,
+      sensitivity: 100,
+      invertY: false
     };
+    this._confirmNewGameArmed = false;
+    this._loadPersistedSettings();
 
     this._buildBaseMapCanvas();
     this._buildTitleScreen();
     this._buildPauseScreen();
     this._buildEndScreen();
     this._bindKeyboardNav();
+  }
+
+  _loadPersistedSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (['low', 'medium', 'high'].includes(d.quality)) this.settings.quality = d.quality;
+      if (['auto', 'sunset', 'night', 'dawn'].includes(d.time)) this.settings.time = d.time;
+      if (['auto', 'clear', 'rain', 'fog'].includes(d.weather)) this.settings.weather = d.weather;
+      if (typeof d.fps === 'boolean') this.settings.fps = d.fps;
+      if (typeof d.muted === 'boolean') this.settings.muted = d.muted;
+      if (typeof d.sfxVol === 'number') this.settings.sfxVol = Math.max(0, Math.min(100, Math.round(d.sfxVol)));
+      if (typeof d.radioVol === 'number') this.settings.radioVol = Math.max(0, Math.min(100, Math.round(d.radioVol)));
+      if (typeof d.sensitivity === 'number') this.settings.sensitivity = Math.max(30, Math.min(200, Math.round(d.sensitivity)));
+      if (typeof d.invertY === 'boolean') this.settings.invertY = d.invertY;
+    } catch (_) {}
+  }
+
+  _savePersistedSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch (_) {}
+  }
+
+  getSettings() {
+    return this.settings;
   }
 
   _buildBaseMapCanvas() {
@@ -125,6 +166,78 @@ export class Menu {
       ctx.fillText(lb.text, lx, ly + 3);
     }
 
+    // Subte Línea B rail line + 4 red 'B' stations (matches HUD.js coordinates)
+    const subY = toPx(18);
+    const sx0 = toPx(SUBWAY_STATIONS[0].x);
+    const sx1 = toPx(SUBWAY_STATIONS[SUBWAY_STATIONS.length - 1].x);
+    ctx.strokeStyle = 'rgba(210, 38, 46, 0.85)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(sx0, subY);
+    ctx.lineTo(sx1, subY);
+    ctx.stroke();
+
+    ctx.font = '700 9px "Barlow Condensed", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const st of SUBWAY_STATIONS) {
+      const bx = toPx(st.surfaceX);
+      const by = toPx(st.surfaceZ);
+      ctx.fillStyle = '#b01c24';
+      ctx.fillRect(bx - 6, by - 6, 12, 12);
+      ctx.strokeStyle = '#090d14';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx - 6, by - 6, 12, 12);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('B', bx, by + 0.5);
+    }
+
+    // Stunt Ramps (4 gold/orange chevrons, green if completed!)
+    const completedStunts = snapshot?.completedStunts;
+    const isStuntDone = (id) => {
+      if (!completedStunts) return false;
+      if (completedStunts instanceof Set) return completedStunts.has(id);
+      if (Array.isArray(completedStunts)) return completedStunts.includes(id);
+      return false;
+    };
+    for (const ramp of STUNT_RAMPS) {
+      const rx = toPx(ramp.x);
+      const ry = toPx(ramp.z);
+      const done = isStuntDone(ramp.id);
+      ctx.save();
+      ctx.translate(rx, ry);
+      ctx.fillStyle = done ? '#4ed178' : '#ff9f2e';
+      ctx.strokeStyle = '#090d14';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -6);
+      ctx.lineTo(5.5, 4);
+      ctx.lineTo(0, 1.5);
+      ctx.lineTo(-5.5, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Hospital SAME (+) and Comisaría 1ª (P) icons
+    const civicIcons = [
+      { x: LANDMARKS.HOSPITAL.x, z: LANDMARKS.HOSPITAL.z, label: '+', color: '#ff4a4a' },
+      { x: LANDMARKS.COMISARIA.x, z: LANDMARKS.COMISARIA.z, label: 'P', color: '#4da6ff' }
+    ];
+    ctx.font = '700 10px "Barlow Condensed", Arial, sans-serif';
+    for (const ci of civicIcons) {
+      const ix = toPx(ci.x);
+      const iy = toPx(ci.z);
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(ix - 7, iy - 7, 14, 14);
+      ctx.strokeStyle = ci.color;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(ix - 7, iy - 7, 14, 14);
+      ctx.fillStyle = ci.color;
+      ctx.fillText(ci.label, ix, iy + 0.5);
+    }
+
     // Venues (shops & properties)
     const venues = snapshot?.venues || this.cb.getVenues?.() || [];
     ctx.font = '700 10px "Barlow Condensed", Arial, sans-serif';
@@ -139,6 +252,32 @@ export class Menu {
       ctx.strokeRect(vx - 7, vy - 7, 14, 14);
       ctx.fillStyle = vn.owned ? vn.mapColor : '#5cd67d';
       ctx.fillText(vn.mapIcon, vx, vy + 0.5);
+    }
+
+    // Custom GPS Pin (bright cyan diamond)
+    const pin = this.customGpsPin || snapshot?.customGpsPin || null;
+    if (pin && typeof pin.x === 'number' && typeof pin.z === 'number') {
+      const gx = toPx(pin.x);
+      const gy = toPx(pin.z);
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.strokeStyle = 'rgba(56, 240, 255, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#38f0ff';
+      ctx.strokeStyle = '#06080d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -7);
+      ctx.lineTo(7, 0);
+      ctx.lineTo(0, 7);
+      ctx.lineTo(-7, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Active Mission / Taxi Waypoints & Player position if live snapshot provided
@@ -188,28 +327,35 @@ export class Menu {
           <div class="ctrl-row"><kbd>SHIFT</kbd><span>Correr</span></div>
           <div class="ctrl-row"><kbd>ESPACIO</kbd><span>Saltar</span></div>
           <div class="ctrl-row"><kbd>C</kbd><span>Esquive / Rolido rápido</span></div>
-          <div class="ctrl-row"><kbd>CTRL</kbd><span>Agacharse / Cobertura</span></div>
+          <div class="ctrl-row"><kbd>CTRL</kbd><span>Agacharse / Cobertura tras autos</span></div>
           <div class="ctrl-row"><kbd>CLICK DER</kbd><span>Apuntar sobre el hombro (ADS)</span></div>
-          <div class="ctrl-row"><kbd>CLICK IZQ</kbd><span>Disparar</span></div>
+          <div class="ctrl-row"><kbd>Q (EN ADS)</kbd><span>Cambiar hombro de cámara</span></div>
+          <div class="ctrl-row"><kbd>CLICK IZQ</kbd><span>Disparar / Golpear</span></div>
+          <div class="ctrl-row"><kbd>V</kbd><span>Golpe rápido (combo 3 golpes)</span></div>
           <div class="ctrl-row"><kbd>R</kbd><span>Recargar arma</span></div>
-          <div class="ctrl-row"><kbd>1 - 5</kbd><span>9mm · FMK-3 · Escopeta · FAL · Molotov</span></div>
+          <div class="ctrl-row"><kbd>0 - 5</kbd><span>Puños · 9mm · FMK-3 · Escopeta · FAL · Molotov</span></div>
           <div class="ctrl-row"><kbd>MOUSE · Q / Z</kbd><span>Girar cámara</span></div>
         </div>
         <div class="ctrl-col">
           <h4>CONDUCCIÓN Y RADIO</h4>
-          <div class="ctrl-row"><kbd>F / E</kbd><span>Subir o bajar de vehículo</span></div>
+          <div class="ctrl-row"><kbd>F / E</kbd><span>Subir, bajar o robar vehículo</span></div>
+          <div class="ctrl-row"><kbd>F / E (VELOC.)</kbd><span>Bail-Out: saltar del vehículo en marcha</span></div>
+          <div class="ctrl-row"><kbd>AUTO 1–5</kbd><span>5 Cambios automáticos + tacómetro RPM</span></div>
+          <div class="ctrl-row"><kbd>CLICK IZQ</kbd><span>Drive-By (auto/moto) · Cañón de agua (Autobomba)</span></div>
           <div class="ctrl-row"><kbd>SHIFT</kbd><span>Activar Nitro / Turbo</span></div>
           <div class="ctrl-row"><kbd>ESPACIO</kbd><span>Freno de mano / Derrape</span></div>
           <div class="ctrl-row"><kbd>R</kbd><span>Cambiar Radio Porteña</span></div>
-          <div class="ctrl-row"><kbd>H</kbd><span>Tocar bocina</span></div>
-          <div class="ctrl-row"><kbd>T</kbd><span>Modo Taxista (en Taxi)</span></div>
+          <div class="ctrl-row"><kbd>H</kbd><span>Bocina · Sirena (FPF / SAME / Bomberos)</span></div>
+          <div class="ctrl-row"><kbd>T</kbd><span>Modo Taxista · Vigilante · SAME · Bombero</span></div>
           <div class="ctrl-row"><kbd>G / U</kbd><span>Taller El Ruso (Pintura / Tuning)</span></div>
         </div>
         <div class="ctrl-col">
-          <h4>LOCALES Y SISTEMA</h4>
-          <div class="ctrl-row"><kbd>F / E</kbd><span>Entrar / Comprar propiedad</span></div>
+          <h4>LOCALES, SUBTE Y GAMEPAD</h4>
+          <div class="ctrl-row"><kbd>F / E</kbd><span>Entrar / Comprar propiedad / Choripán / Subte</span></div>
           <div class="ctrl-row"><kbd>1 / 2 / 3</kbd><span>Comprar o guardar adentro</span></div>
-          <div class="ctrl-row"><kbd>ESC</kbd><span>Pausa, Mapa y Ajustes</span></div>
+          <div class="ctrl-row"><kbd>G</kbd><span>Asaltar caja registradora (comercios)</span></div>
+          <div class="ctrl-row"><kbd>GAMEPAD</kbd><span>Sticks mover/cámara · RT/LT acelerar/apuntar · Y auto</span></div>
+          <div class="ctrl-row"><kbd>ESC · Q / E</kbd><span>Pausa, Mapa (Clic GPS) y cambiar pestañas</span></div>
           <div class="ctrl-row"><kbd>M</kbd><span>Silenciar / Activar audio</span></div>
         </div>
       </div>
@@ -278,6 +424,50 @@ export class Menu {
             <button class="cfg-opt" data-val="true">Silenciado</button>
           </div>
         </div>
+
+        <div class="cfg-row">
+          <div class="cfg-info">
+            <div class="cfg-label">Volumen SFX y ambiente</div>
+            <div class="cfg-hint">Motores, disparos, lluvia y sirenas</div>
+          </div>
+          <div class="cfg-slider-wrap">
+            <input type="range" class="cfg-slider" data-slider="sfxVol" min="0" max="100" step="5" value="${this.settings.sfxVol}" />
+            <span class="cfg-slider-val" data-slider-val="sfxVol">${this.settings.sfxVol}%</span>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-info">
+            <div class="cfg-label">Volumen Radio Porteña</div>
+            <div class="cfg-hint">Tango Noir · Rock Nacional · Ritmo 2001</div>
+          </div>
+          <div class="cfg-slider-wrap">
+            <input type="range" class="cfg-slider" data-slider="radioVol" min="0" max="100" step="5" value="${this.settings.radioVol}" />
+            <span class="cfg-slider-val" data-slider-val="radioVol">${this.settings.radioVol}%</span>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-info">
+            <div class="cfg-label">Sensibilidad de cámara</div>
+            <div class="cfg-hint">Mouse y stick derecho de Gamepad</div>
+          </div>
+          <div class="cfg-slider-wrap">
+            <input type="range" class="cfg-slider" data-slider="sensitivity" min="30" max="200" step="5" value="${this.settings.sensitivity}" />
+            <span class="cfg-slider-val" data-slider-val="sensitivity">${this.settings.sensitivity}%</span>
+          </div>
+        </div>
+
+        <div class="cfg-row">
+          <div class="cfg-info">
+            <div class="cfg-label">Invertir eje Y</div>
+            <div class="cfg-hint">Invierte el movimiento vertical de la cámara</div>
+          </div>
+          <div class="cfg-options" data-setting="invertY">
+            <button class="cfg-opt active" data-val="false">Normal</button>
+            <button class="cfg-opt" data-val="true">Invertido</button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -286,10 +476,20 @@ export class Menu {
     rootEl.querySelectorAll('.cfg-options').forEach((groupEl) => {
       const key = groupEl.dataset.setting;
       groupEl.querySelectorAll('.cfg-opt').forEach((btn) => {
+        btn.addEventListener('mouseenter', () => {
+          if (this.cb.onUiHover) this.cb.onUiHover();
+        });
         btn.addEventListener('click', () => {
+          if (this.cb.onUiClick) this.cb.onUiClick();
           const val = btn.dataset.val;
           this._applySettingFromUI(key, val);
         });
+      });
+    });
+    rootEl.querySelectorAll('.cfg-slider').forEach((sliderEl) => {
+      const key = sliderEl.dataset.slider;
+      sliderEl.addEventListener('input', () => {
+        this._applySettingFromUI(key, Number(sliderEl.value));
       });
     });
   }
@@ -316,7 +516,21 @@ export class Menu {
         this.settings.muted = wantMuted;
         if (this.cb.onSetMuted) this.cb.onSetMuted(wantMuted);
       }
+    } else if (key === 'sfxVol') {
+      this.settings.sfxVol = val;
+      if (this.cb.onSfxVolumeChange) this.cb.onSfxVolumeChange(val / 100);
+    } else if (key === 'radioVol') {
+      this.settings.radioVol = val;
+      if (this.cb.onRadioVolumeChange) this.cb.onRadioVolumeChange(val / 100);
+    } else if (key === 'sensitivity') {
+      this.settings.sensitivity = val;
+      if (this.cb.onSensitivityChange) this.cb.onSensitivityChange(val / 100);
+    } else if (key === 'invertY') {
+      const inv = val === 'true';
+      this.settings.invertY = inv;
+      if (this.cb.onInvertYChange) this.cb.onInvertYChange(inv);
     }
+    this._savePersistedSettings();
     this._syncAllSettingsUI();
   }
 
@@ -326,18 +540,34 @@ export class Menu {
       time: this.settings.time,
       weather: this.settings.weather,
       fps: this.settings.fps ? 'on' : 'off',
-      muted: this.settings.muted ? 'true' : 'false'
+      muted: this.settings.muted ? 'true' : 'false',
+      invertY: this.settings.invertY ? 'true' : 'false'
     };
     this.uiRoot.querySelectorAll('.cfg-options').forEach((groupEl) => {
       const target = map[groupEl.dataset.setting];
+      if (target === undefined) return;
       groupEl.querySelectorAll('.cfg-opt').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.val === target);
       });
+    });
+    const sliderMap = {
+      sfxVol: this.settings.sfxVol,
+      radioVol: this.settings.radioVol,
+      sensitivity: this.settings.sensitivity
+    };
+    this.uiRoot.querySelectorAll('.cfg-slider').forEach((el) => {
+      const v = sliderMap[el.dataset.slider];
+      if (v !== undefined) el.value = String(v);
+    });
+    this.uiRoot.querySelectorAll('.cfg-slider-val').forEach((el) => {
+      const v = sliderMap[el.dataset.sliderVal];
+      if (v !== undefined) el.textContent = `${v}%`;
     });
   }
 
   syncMuteLabel(muted) {
     this.settings.muted = muted;
+    this._savePersistedSettings();
     this._syncAllSettingsUI();
   }
 
@@ -414,13 +644,23 @@ export class Menu {
     this.titleNavButtons.forEach((btn, idx) => {
       btn.addEventListener('mouseenter', () => {
         this._setFocusedNav(idx);
+        if (this.cb.onUiHover) this.cb.onUiHover();
       });
       btn.addEventListener('click', () => {
+        if (this.cb.onUiClick) this.cb.onUiClick();
         const action = btn.dataset.action;
         if (action === 'continue') {
+          this._confirmNewGameArmed = false;
           this.hideAll();
           if (this.cb.onContinue) this.cb.onContinue();
         } else if (action === 'newgame') {
+          const hasSave = !!(this.cb.getSavedSummary && this.cb.getSavedSummary());
+          if (hasSave && !this._confirmNewGameArmed) {
+            this._confirmNewGameArmed = true;
+            this.elNavNewLabel.textContent = '¿SEGURO? CLICK PARA REINICIAR';
+            return;
+          }
+          this._confirmNewGameArmed = false;
           this.hideAll();
           if (this.cb.onNewGame) this.cb.onNewGame();
         } else if (action === 'panel-map') {
@@ -437,6 +677,7 @@ export class Menu {
   }
 
   refreshSaveSummary() {
+    this._confirmNewGameArmed = false;
     const save = this.cb.getSavedSummary ? this.cb.getSavedSummary() : null;
     if (save) {
       this.elNavContinue.classList.remove('hidden');
@@ -474,6 +715,13 @@ export class Menu {
             <div><span class="leg-box" style="border-color:#ffba42;color:#ffba42">P</span> Pizzería Bar El Imperio</div>
             <div><span class="leg-box" style="border-color:#4da6ff;color:#4da6ff">H</span> Refugio Taller El Ruso</div>
             <div><span class="leg-box" style="border-color:#5cd67d;color:#5cd67d">H</span> Depto San Telmo ($25.000)</div>
+            <div><span class="leg-box" style="border-color:#f0a642;color:#f0a642">H</span> Bar El Farolito ($65.000)</div>
+            <div><span class="leg-box" style="border-color:#66d9a8;color:#66d9a8">H</span> Quinta Los Robles ($180.000)</div>
+            <div><span class="leg-box" style="border-color:#ff4a4a;color:#ff4a4a">+</span> Hospital SAME (+)</div>
+            <div><span class="leg-box" style="border-color:#4da6ff;color:#4da6ff">P</span> Comisaría 1ª (P)</div>
+            <div><span class="leg-box" style="border-color:#d2262e;background:#b01c24;color:#fff">B</span> Subte B (Línea subterránea)</div>
+            <div><span class="leg-box" style="border-color:#ff9f2e;color:#ff9f2e">▲</span> Saltos Únicos (4 rampas)</div>
+            <div><span class="leg-box" style="border-color:#38f0ff;color:#38f0ff">◆</span> Clic: GPS (En pausa: Izq fija / Der quita)</div>
           </div>
         </div>
       `;
@@ -518,13 +766,20 @@ export class Menu {
               </div>
               <div class="pause-map-side">
                 <h3>CIUDAD AUTÓNOMA · 2001</h3>
-                <p class="pause-subcopy">Seguí la línea GPS por avenidas o entrá a pie en los comercios y propiedades marcadas.</p>
+                <p class="pause-subcopy">Hacé clic izquierdo en el mapa para fijar un destino GPS (clic derecho para borrar).</p>
                 <div class="map-legend vertical">
                   <div><span class="leg-box" style="border-color:#45e88c;color:#45e88c">$</span> Kiosco 24hs Lo de Pepe (Comida y Chaleco)</div>
                   <div><span class="leg-box" style="border-color:#ff5252;color:#ff5252">A</span> Armería El Fierro (Escopeta 12/70 y Soborno)</div>
                   <div><span class="leg-box" style="border-color:#ffba42;color:#ffba42">P</span> Pizzería El Imperio Porteño (Salud 100%)</div>
                   <div><span class="leg-box" style="border-color:#4da6ff;color:#4da6ff">H</span> Refugio Taller El Ruso (Guardar y Ropa)</div>
-                  <div><span class="leg-box" style="border-color:#5cd67d;color:#5cd67d">H</span> Depto San Telmo (Propiedad comprable · Renta)</div>
+                  <div><span class="leg-box" style="border-color:#5cd67d;color:#5cd67d">H</span> Depto San Telmo ($25.000 · Renta)</div>
+                  <div><span class="leg-box" style="border-color:#f0a642;color:#f0a642">H</span> Bar El Farolito ($65.000 · Renta)</div>
+                  <div><span class="leg-box" style="border-color:#66d9a8;color:#66d9a8">H</span> Quinta Los Robles ($180.000 · Renta)</div>
+                  <div><span class="leg-box" style="border-color:#ff4a4a;color:#ff4a4a">+</span> Hospital SAME (+)</div>
+                  <div><span class="leg-box" style="border-color:#4da6ff;color:#4da6ff">P</span> Comisaría 1ª (P)</div>
+                  <div><span class="leg-box" style="border-color:#d2262e;background:#b01c24;color:#fff">B</span> Subte B (4 estaciones)</div>
+                  <div><span class="leg-box" style="border-color:#ff9f2e;color:#ff9f2e">▲</span> Saltos Únicos (Verde = completado)</div>
+                  <div><span class="leg-box" style="border-color:#38f0ff;color:#38f0ff">◆</span> Clic: GPS (Izq: marcar · Der: quitar)</div>
                 </div>
               </div>
             </div>
@@ -542,7 +797,10 @@ export class Menu {
         </main>
 
         <footer class="pause-footer">
-          <button class="action-btn ghost" id="pause-to-title">MENÚ PRINCIPAL</button>
+          <div class="pause-footer-left">
+            <button class="action-btn ghost" id="pause-to-title">MENÚ PRINCIPAL</button>
+            <button class="action-btn danger hidden" id="pause-abort-mission">ABANDONAR MISIÓN</button>
+          </div>
           <button class="action-btn solid" id="pause-resume">REANUDAR (ESC)</button>
         </footer>
       </div>
@@ -552,9 +810,45 @@ export class Menu {
     this._bindSettingsContainer(this.pauseScreen);
     this.elPauseMapCanvas = this.pauseScreen.querySelector('#pause-map-canvas');
     this.elProgressPane = this.pauseScreen.querySelector('#pause-progress-pane');
+    this.elAbortMissionBtn = this.pauseScreen.querySelector('#pause-abort-mission');
+
+    // Interactive Pause Tactical Map: left-click sets custom GPS pin, right-click clears it
+    this.elPauseMapCanvas.addEventListener('click', (e) => {
+      const rect = this.elPauseMapCanvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const nz = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const md = this.minimapData;
+      const span = md.worldMax - md.worldMin;
+      this.customGpsPin = {
+        x: Math.round(md.worldMin + nx * span),
+        z: Math.round(md.worldMin + nz * span)
+      };
+      if (this.cb.onUiClick) this.cb.onUiClick();
+      this._renderTacticalMap(this.elPauseMapCanvas, this._lastPauseSnapshot);
+      this.onCustomGpsChange?.(this.customGpsPin);
+    });
+
+    this.elPauseMapCanvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!this.customGpsPin) return;
+      this.customGpsPin = null;
+      if (this.cb.onUiClick) this.cb.onUiClick();
+      this._renderTacticalMap(this.elPauseMapCanvas, this._lastPauseSnapshot);
+      this.onCustomGpsChange?.(null);
+    });
+
+    this.elAbortMissionBtn.addEventListener('click', () => {
+      if (this.cb.onUiClick) this.cb.onUiClick();
+      if (this.cb.onAbortMission) this.cb.onAbortMission();
+    });
 
     this.pauseScreen.querySelectorAll('.pause-tab').forEach((tabBtn) => {
+      tabBtn.addEventListener('mouseenter', () => {
+        if (this.cb.onUiHover) this.cb.onUiHover();
+      });
       tabBtn.addEventListener('click', () => {
+        if (this.cb.onUiClick) this.cb.onUiClick();
         this._switchPauseTab(tabBtn.dataset.tab);
       });
     });
@@ -580,9 +874,14 @@ export class Menu {
 
   showPause(muted, snapshot) {
     this.settings.muted = muted;
+    this._lastPauseSnapshot = snapshot || null;
+    if (snapshot && snapshot.customGpsPin !== undefined) {
+      this.customGpsPin = snapshot.customGpsPin;
+    }
     this._syncAllSettingsUI();
     this._renderTacticalMap(this.elPauseMapCanvas, snapshot);
     this._renderProgressPane(snapshot);
+    this.elAbortMissionBtn.classList.toggle('hidden', !snapshot?.missionActive);
 
     this.titleScreen.classList.add('hidden');
     this.endScreen.classList.add('hidden');
@@ -597,22 +896,31 @@ export class Menu {
       const active = idx === completed;
       const status = done ? 'COMPLETADA' : active ? 'EN CURSO' : 'PENDIENTE';
       const cls = done ? 'done' : active ? 'active' : '';
+      const replayBtn = done
+        ? `<button class="prog-replay-btn" data-replay-id="${m.id}">REJUGAR</button>`
+        : `<span class="prog-m-status">${status}</span>`;
       return `
         <div class="prog-mission ${cls}">
-          <span class="prog-m-name">${m.title}</span>
+          <span class="prog-m-name">${m.id}. ${m.title}</span>
           <span class="prog-m-reward">$${m.reward.toLocaleString('es-AR')}</span>
-          <span class="prog-m-status">${status}</span>
+          ${replayBtn}
         </div>
       `;
     }).join('');
 
     const propsOwned = (snap.venues || []).filter((v) => v.kind === 'property' && v.owned).length;
     const propsTotal = (snap.venues || []).filter((v) => v.kind === 'property').length;
+    const totalServices = Math.max(snap.taxiFares || 0, snap.serviceCompleted || 0);
+    const stuntsDone = Array.isArray(snap.completedStunts)
+      ? snap.completedStunts.length
+      : snap.completedStunts instanceof Set
+        ? snap.completedStunts.size
+        : Number(snap.stuntsCompleted || 0);
 
     this.elProgressPane.innerHTML = `
       <div class="prog-grid">
         <div class="prog-col">
-          <h3>HISTORIAL DE CAMPAÑA</h3>
+          <h3>HISTORIAL DE CAMPAÑA (${completed}/${MISSIONS_DATA.length})</h3>
           <div class="prog-mission-list">${missionRows}</div>
         </div>
         <div class="prog-col">
@@ -621,10 +929,19 @@ export class Menu {
           <div class="prog-kv"><span>Propiedades propias</span><strong>${propsOwned} / ${propsTotal}</strong></div>
           <div class="prog-kv"><span>Renta sin cobrar</span><strong>$${Math.floor(snap.pendingRent || 0).toLocaleString('es-AR')} ARS</strong></div>
           <div class="prog-kv"><span>Escopeta 12/70</span><strong>${snap.shotgunUnlocked ? 'DESBLOQUEADA' : 'BLOQUEADA ($4.500)'}</strong></div>
-          <div class="prog-kv"><span>Viajes de Taxi</span><strong>${snap.taxiFares || 0}</strong></div>
+          <div class="prog-kv"><span>Servicios (Taxi/FPF/SAME)</span><strong>${totalServices}</strong></div>
+          <div class="prog-kv"><span>Saltos Únicos</span><strong>${stuntsDone} / ${STUNT_RAMPS.length}</strong></div>
         </div>
       </div>
     `;
+
+    this.elProgressPane.querySelectorAll('.prog-replay-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (this.cb.onUiClick) this.cb.onUiClick();
+        const id = Number(btn.dataset.replayId);
+        if (this.cb.onReplayMission && id) this.cb.onReplayMission(id);
+      });
+    });
   }
 
   // ==================== 3. WIDESCREEN CINEMA BAJADO / EN CANA SCREEN ====================
@@ -695,9 +1012,38 @@ export class Menu {
     this.endScreen.classList.add('hidden');
   }
 
-  // Keyboard navigation on Title Screen (ArrowUp / ArrowDown / Enter / Escape)
+  // Keyboard navigation on Title Screen, Pause Menu (Q/E or ArrowLeft/ArrowRight), and End Screen (Enter)
   _bindKeyboardNav() {
+    const pauseOrder = ['map', 'settings', 'progress', 'controls'];
     window.addEventListener('keydown', (e) => {
+      // End screen: Enter retries
+      if (!this.endScreen.classList.contains('hidden')) {
+        if (e.code === 'Enter') {
+          e.preventDefault();
+          const retryBtn = this.endScreen.querySelector('#btn-retry');
+          if (retryBtn) retryBtn.click();
+        }
+        return;
+      }
+
+      // Pause screen: Q/E or ArrowLeft/ArrowRight switches tabs
+      if (!this.pauseScreen.classList.contains('hidden')) {
+        if (e.code === 'KeyQ' || e.code === 'ArrowLeft') {
+          e.preventDefault();
+          const idx = pauseOrder.indexOf(this.activePauseTab);
+          const next = pauseOrder[(idx - 1 + pauseOrder.length) % pauseOrder.length];
+          if (this.cb.onUiHover) this.cb.onUiHover();
+          this._switchPauseTab(next);
+        } else if (e.code === 'KeyE' || e.code === 'ArrowRight') {
+          e.preventDefault();
+          const idx = pauseOrder.indexOf(this.activePauseTab);
+          const next = pauseOrder[(idx + 1) % pauseOrder.length];
+          if (this.cb.onUiHover) this.cb.onUiHover();
+          this._switchPauseTab(next);
+        }
+        return;
+      }
+
       if (this.titleScreen.classList.contains('hidden')) return;
 
       if (e.code === 'Escape' && this.activeTitlePanel) {

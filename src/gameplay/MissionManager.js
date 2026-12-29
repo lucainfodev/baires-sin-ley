@@ -18,8 +18,11 @@ export class MissionManager {
 
     this.currentMissionIndex = 0;
     this.missionsCompleted = 0;
+    this.isReplay = false;
+    this._returnMissionIndex = null;
     this.state = 'waiting_start'; // 'waiting_start' | 'active' | 'all_done'
     this.stage = 0;
+    this.stageTimer = 0;
     this.timer = 0;
     this.isTimed = false;
 
@@ -32,7 +35,12 @@ export class MissionManager {
 
     this.missionVehicle = null;
     this.targetDestroyVehicle = null;
+    this.missionVehicles = [];
+    this.raceRivals = [];
+    this.raceCpIndex = 0;
+    this.racePoliceTriggered = false;
     this.suitcaseMeshes = [];
+    this._suitcaseAssets = null;
     this.mission4BagsRemaining = 0;
 
     this.subtitleQueue = [];
@@ -110,7 +118,33 @@ export class MissionManager {
     this._cleanupMissionEntities();
     this.currentMissionIndex = 0;
     this.missionsCompleted = 0;
+    this.isReplay = false;
+    this._returnMissionIndex = null;
     this.prepareCurrentMissionStart();
+  }
+
+  startMissionById(missionId) {
+    const idx = MISSIONS_DATA.findIndex((m) => m.id === Number(missionId));
+    if (idx === -1) return false;
+
+    const highestIdx =
+      this._returnMissionIndex !== null
+        ? this._returnMissionIndex
+        : Math.min(MISSIONS_DATA.length, Math.max(this.currentMissionIndex, this.missionsCompleted));
+
+    this._cleanupMissionEntities();
+    this.police.clearWanted();
+    this.subtitleQueue = [];
+    this.subtitleTimer = 0;
+    this.isTimed = false;
+    this.timer = 0;
+
+    this.isReplay = idx < this.missionsCompleted;
+    this._returnMissionIndex = this.isReplay ? highestIdx : null;
+    this.currentMissionIndex = idx;
+
+    this._beginMission(MISSIONS_DATA[idx]);
+    return true;
   }
 
   prepareCurrentMissionStart() {
@@ -130,6 +164,7 @@ export class MissionManager {
     const m = MISSIONS_DATA[this.currentMissionIndex];
     this.state = 'waiting_start';
     this.stage = 0;
+    this.stageTimer = 0;
     this.activeTitle = `PRÓXIMA MISIÓN (${m.id}/${total}): ${m.title}`;
     this.activeObjectiveText = 'Acercate a pie al marcador amarillo en Taller El Ruso.';
     this._setMarker(m.startMarker.x, m.startMarker.z, 0xf2c14e, '#f2c14e');
@@ -141,6 +176,25 @@ export class MissionManager {
       this.scene.remove(s.mesh);
     }
     this.suitcaseMeshes = [];
+    if (this._suitcaseAssets) {
+      this._suitcaseAssets.bodyGeo.dispose();
+      this._suitcaseAssets.bodyMat.dispose();
+      this._suitcaseAssets.ringGeo.dispose();
+      this._suitcaseAssets.ringMat.dispose();
+      this._suitcaseAssets = null;
+    }
+    for (const v of this.missionVehicles) {
+      v.missionTag = null;
+      if (!v.driver) {
+        const idx = this.allVehicles.indexOf(v);
+        if (idx !== -1) this.allVehicles.splice(idx, 1);
+        v.dispose();
+      }
+    }
+    this.missionVehicles = [];
+    this.raceRivals = [];
+    this.raceCpIndex = 0;
+    this.racePoliceTriggered = false;
     if (this.missionVehicle) {
       this.missionVehicle.missionTag = null;
       this.missionVehicle = null;
@@ -154,7 +208,8 @@ export class MissionManager {
   _beginMission(m) {
     this.state = 'active';
     this.stage = 1;
-    this.activeTitle = `MISIÓN ${m.id}/${MISSIONS_DATA.length}: ${m.title}`;
+    this.stageTimer = 0;
+    this.activeTitle = `${this.isReplay ? 'REPLAY · ' : ''}MISIÓN ${m.id}/${MISSIONS_DATA.length}: ${m.title}`;
     this.audio.playBeep(660, 0.2);
     this.queueSubtitles(m.dialogueStart);
 
@@ -174,6 +229,7 @@ export class MissionManager {
       );
       sport.missionTag = 'm2_sport';
       this.allVehicles.push(sport);
+      this.missionVehicles.push(sport);
       this.missionVehicle = sport;
 
       this.activeObjectiveText = 'Localizá y robá el Deportivo Tuned cerca del Obelisco.';
@@ -199,6 +255,7 @@ export class MissionManager {
       );
       moto.missionTag = 'm5_moto';
       this.allVehicles.push(moto);
+      this.missionVehicles.push(moto);
       this.missionVehicle = moto;
 
       const truck = new Vehicle(
@@ -213,6 +270,7 @@ export class MissionManager {
       truck.hp = 220;
       truck.missionTag = 'm5_target';
       this.allVehicles.push(truck);
+      this.missionVehicles.push(truck);
       this.targetDestroyVehicle = truck;
 
       this.npcManager.spawnHostiles(m.guards);
@@ -223,6 +281,49 @@ export class MissionManager {
       this._spawnSuitcases([{ x: m.stashPoint.x, z: m.stashPoint.z, label: 'Botín del Puerto' }]);
       this.activeObjectiveText = 'Asaltá la Dársena Sur, bajá a la custodia y agarrá el botín.';
       this._setMarker(m.stashPoint.x, m.stashPoint.z, 0xff4545, '#ff4545');
+    } else if (m.type === 'race') {
+      this.raceCpIndex = 0;
+      this.racePoliceTriggered = false;
+      this.raceRivals = [];
+
+      if (m.playerVehicle) {
+        const pv = m.playerVehicle;
+        const veh = new Vehicle(this.scene, pv.type, pv.x, pv.z, pv.yaw, pv.color);
+        if (pv.tuned) veh.applyTuning();
+        veh.missionTag = `m${m.id}_player`;
+        this.allVehicles.push(veh);
+        this.missionVehicles.push(veh);
+        this.missionVehicle = veh;
+      }
+
+      const sl = m.startLine;
+      const firstCp = m.checkpoints[0];
+      const startYaw = Math.atan2(firstCp.x - sl.x, firstCp.z - sl.z);
+      for (let i = 0; i < m.rivals.length; i++) {
+        const r = m.rivals[i];
+        const rv = new Vehicle(
+          this.scene,
+          r.type,
+          sl.x + (r.offsetX || 0),
+          sl.z + (r.offsetZ || 0),
+          startYaw,
+          r.color
+        );
+        rv.missionTag = 'race_rival';
+        this.allVehicles.push(rv);
+        this.missionVehicles.push(rv);
+        this.raceRivals.push({
+          vehicle: rv,
+          cpIdx: 0,
+          speedFactor: r.speedFactor || 0.74,
+          finished: false
+        });
+      }
+
+      this.activeObjectiveText = m.requireMoto
+        ? 'Subite a la Moto 150cc y acercate a la largada (marcador azul).'
+        : 'Subite a un vehículo (Deportivo Tuned afuera) y acercate a la largada.';
+      this._setMarker(sl.x, sl.z, 0x4da6ff, '#4da6ff');
     }
   }
 
@@ -240,6 +341,7 @@ export class MissionManager {
       opacity: 0.8,
       side: THREE.DoubleSide
     });
+    this._suitcaseAssets = { bodyGeo, bodyMat, ringGeo, ringMat };
 
     this.suitcaseMeshes = spots.map((pt) => {
       const g = new THREE.Group();
@@ -257,15 +359,27 @@ export class MissionManager {
   }
 
   _completeMission(m, player) {
-    player.money += m.reward;
-    this.missionsCompleted++;
+    const payout = this.isReplay ? Math.round(m.reward * 0.5) : m.reward;
+    player.money += payout;
     this.police.clearWanted();
     this.audio.playMissionComplete();
-    this.hud.showBanner('¡MISIÓN CUMPLIDA!', `+$${m.reward.toLocaleString('es-AR')} ARS`, false);
+
+    if (this.isReplay) {
+      this.hud.showBanner('¡MISIÓN REPETIDA!', `+$${payout.toLocaleString('es-AR')} ARS (50% BONUS)`, false);
+      this.currentMissionIndex =
+        this._returnMissionIndex !== null
+          ? this._returnMissionIndex
+          : Math.min(MISSIONS_DATA.length, this.missionsCompleted);
+      this.isReplay = false;
+      this._returnMissionIndex = null;
+    } else {
+      this.missionsCompleted = Math.min(MISSIONS_DATA.length, this.missionsCompleted + 1);
+      this.hud.showBanner('¡MISIÓN CUMPLIDA!', `+$${payout.toLocaleString('es-AR')} ARS`, false);
+      this.currentMissionIndex++;
+    }
+
     this.bannerTimer = 4.4;
     this.queueSubtitles(m.dialogueComplete);
-
-    this.currentMissionIndex++;
     this.prepareCurrentMissionStart();
   }
 
@@ -275,13 +389,54 @@ export class MissionManager {
     this.police.clearWanted();
     this.hud.showBanner('MISIÓN FALLIDA', reasonText, true);
     this.bannerTimer = 3.8;
+    if (this.isReplay) {
+      this.currentMissionIndex =
+        this._returnMissionIndex !== null
+          ? this._returnMissionIndex
+          : Math.min(MISSIONS_DATA.length, this.missionsCompleted);
+      this.isReplay = false;
+      this._returnMissionIndex = null;
+    }
     this.prepareCurrentMissionStart();
+  }
+
+  abortCurrentMission() {
+    if (this.state !== 'active') return false;
+    this._cleanupMissionEntities();
+    this.police.clearWanted();
+    this.subtitleQueue = [];
+    this.subtitleTimer = 0;
+    this.bannerTimer = 0;
+    this.hud.hideBanner();
+    this.hud.hideSubtitle();
+    if (this.isReplay) {
+      this.currentMissionIndex =
+        this._returnMissionIndex !== null
+          ? this._returnMissionIndex
+          : Math.min(MISSIONS_DATA.length, this.missionsCompleted);
+      this.isReplay = false;
+      this._returnMissionIndex = null;
+    }
+    this.state = 'idle';
+    this.prepareCurrentMissionStart();
+    return true;
   }
 
   getMinimapWaypoints() {
     const out = [];
     if (this.markerPos.visible) {
       out.push({ x: this.markerPos.x, z: this.markerPos.z, color: this.markerPos.color });
+    }
+    // Race missions (7-9): include upcoming next checkpoint as semi-transparent preview ring
+    if (this.state === 'active' && this.stage === 2) {
+      const m = MISSIONS_DATA[this.currentMissionIndex];
+      if (m && m.type === 'race' && Array.isArray(m.checkpoints)) {
+        const nextIdx = this.raceCpIndex + 1;
+        if (nextIdx < m.checkpoints.length) {
+          const nextCp = m.checkpoints[nextIdx];
+          out.push({ x: nextCp.x, z: nextCp.z, color: '#ffe066', label: '', isNext: true });
+        }
+      }
     }
     for (const s of this.suitcaseMeshes) {
       if (!s.collected) {
@@ -291,7 +446,7 @@ export class MissionManager {
     return out;
   }
 
-  update(dt, player) {
+  update(dt, player, collisions = null) {
     if (this.markerGroup.visible) {
       this.markerGroup.rotation.y += dt * 1.4;
       const s = 1 + Math.sin(performance.now() * 0.005) * 0.08;
@@ -422,14 +577,17 @@ export class MissionManager {
         this.activeObjectiveText = `Eliminá a los refuerzos (${alive} restantes).`;
         if (alive === 0) {
           this.stage = 3;
+          this.stageTimer = 1.4;
           this.audio.playBeep(780, 0.18);
           this.queueSubtitles(m.dialogueCleared);
           this.activeObjectiveText = '¡Despejado! Salí del callejón hacia la avenida.';
           this._setMarker(m.alleyPoint.x, m.alleyPoint.z - 32, 0x47f0a6, '#47f0a6');
         }
       } else if (this.stage === 3) {
+        this.stageTimer = Math.max(0, this.stageTimer - dt);
         const distAlley = Math.hypot(player.x - m.alleyPoint.x, player.z - m.alleyPoint.z);
-        if (distAlley > 28) {
+        const distExit = Math.hypot(player.x - m.alleyPoint.x, player.z - (m.alleyPoint.z - 32));
+        if (this.stageTimer <= 0 && (distExit < 8.0 || distAlley > 28)) {
           this._completeMission(m, player);
         }
       }
@@ -469,7 +627,20 @@ export class MissionManager {
     // ==================== MISSION 5: CONTRABANDO EN BELGRANO (MOTO + TRUCK + EVASION) ====================
     else if (m.id === 5) {
       if (this.stage === 1) {
-        if (player.inVehicle && player.inVehicle.isMoto) {
+        if (this.missionVehicle && this.missionVehicle.exploded) {
+          this.failCurrentMission('Destruiste la Moto 150cc antes de salir del taller.');
+          return;
+        }
+        const truckDeadEarly = !this.targetDestroyVehicle || this.targetDestroyVehicle.exploded;
+        const aliveEarly = this.npcManager.getLivingHostilesCount();
+        if (truckDeadEarly && aliveEarly === 0) {
+          this.stage = 3;
+          this.police.addCrime(2);
+          this.audio.playBeep(520, 0.22);
+          this.queueSubtitles(m.dialogueDestroyed);
+          this.activeObjectiveText = '¡Escapá y perdé a la Federal (0 estrellas) antes de volver al taller!';
+          this._hideMarker();
+        } else if (truckDeadEarly || (player.inVehicle && player.inVehicle.isMoto)) {
           this.stage = 2;
           this.audio.playBeep(740, 0.14);
           this.activeObjectiveText = 'Andá a Belgrano (Norte), destruí la camioneta del cartel y bajá a los 4 guardias.';
@@ -542,6 +713,114 @@ export class MissionManager {
             this._completeMission(m, player);
           }
         }
+      }
+    }
+
+    // ==================== STREET RACING MISSIONS (7, 8, 9) ====================
+    else if (m.type === 'race') {
+      const cps = m.checkpoints;
+      if (this.stage === 1) {
+        const sl = m.startLine;
+        const distStart = Math.hypot(player.x - sl.x, player.z - sl.z);
+        const validVeh = player.inVehicle && !player.inVehicle.exploded && (!m.requireMoto || player.inVehicle.isMoto);
+        if (distStart < 13.5 && validVeh) {
+          this.stage = 2;
+          this.isTimed = true;
+          this.timer = m.timeLimit;
+          this.raceCpIndex = 0;
+          this.audio.playBeep(880, 0.22);
+          this.queueSubtitles(m.dialogueRaceGo);
+          this._setMarker(cps[0].x, cps[0].z, 0xf2c14e, '#f2c14e');
+        } else if (distStart < 13.5 && !validVeh) {
+          this.activeObjectiveText = m.requireMoto
+            ? 'Necesitás una Moto para largar esta carrera.'
+            : 'Necesitás estar en un vehículo para largar la picada.';
+        }
+      } else if (this.stage === 2) {
+        // 1. Update AI rival racers along the checkpoint circuit
+        let anyRivalFinished = false;
+        for (let i = 0; i < this.raceRivals.length; i++) {
+          const r = this.raceRivals[i];
+          const rv = r.vehicle;
+          if (!rv || rv.exploded || r.finished) continue;
+          const target = cps[r.cpIdx];
+          const dx = target.x - rv.x;
+          const dz = target.z - rv.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist < 13.5) {
+            r.cpIdx++;
+            if (r.cpIdx >= cps.length) {
+              r.finished = true;
+              anyRivalFinished = true;
+              continue;
+            }
+          }
+
+          const nextTarget = cps[r.cpIdx];
+          const ndx = nextTarget.x - rv.x;
+          const ndz = nextTarget.z - rv.z;
+          const desiredYaw = Math.atan2(ndx, ndz);
+          let diff = desiredYaw - rv.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+
+          const steer = Math.max(-1, Math.min(1, diff * 1.9));
+          const maxRivalSpeed = rv.spec.maxSpeed * r.speedFactor;
+          const turnSlowdown = Math.abs(diff) > 0.55 ? 0.55 : 1.0;
+          const targetSpd = maxRivalSpeed * turnSlowdown;
+          const throttle = rv.speed < targetSpd ? 1 : 0.15;
+          const handbrake = Math.abs(diff) > 1.05 && rv.speed > 12;
+
+          rv.updatePhysics(dt, { throttle, steer, handbrake, nitro: false }, collisions, null);
+        }
+
+        if (anyRivalFinished) {
+          this.failCurrentMission('Un rival cruzó la meta primero. Volvé a intentarlo.');
+          return;
+        }
+
+        // 2. Check player checkpoint progression
+        const curCp = cps[this.raceCpIndex];
+        const distPlayerCp = Math.hypot(player.x - curCp.x, player.z - curCp.z);
+        const inValidVeh = player.inVehicle && !player.inVehicle.exploded && (!m.requireMoto || player.inVehicle.isMoto);
+
+        if (distPlayerCp < 13.5 && inValidVeh) {
+          this.raceCpIndex++;
+          this.audio.playBeep(700 + this.raceCpIndex * 35, 0.12);
+
+          if (m.policeAtCp && !this.racePoliceTriggered && this.raceCpIndex >= m.policeAtCp) {
+            this.racePoliceTriggered = true;
+            this.police.addCrime(2);
+            if (m.dialoguePoliceRaid) this.queueSubtitles(m.dialoguePoliceRaid);
+          }
+
+          if (this.raceCpIndex >= cps.length) {
+            this._completeMission(m, player);
+            return;
+          }
+
+          const nextCp = cps[this.raceCpIndex];
+          const isFinal = this.raceCpIndex === cps.length - 1;
+          this._setMarker(nextCp.x, nextCp.z, isFinal ? 0x47f0a6 : 0xf2c14e, isFinal ? '#47f0a6' : '#f2c14e');
+        }
+
+        // 3. Compute live race standing (1st..N)
+        let position = 1;
+        const pScore = this.raceCpIndex * 10000 - distPlayerCp;
+        for (let i = 0; i < this.raceRivals.length; i++) {
+          const r = this.raceRivals[i];
+          if (!r.vehicle || r.vehicle.exploded) continue;
+          const rCp = cps[Math.min(r.cpIdx, cps.length - 1)];
+          const rDist = Math.hypot(r.vehicle.x - rCp.x, r.vehicle.z - rCp.z);
+          const rScore = r.cpIdx * 10000 - rDist;
+          if (rScore > pScore) position++;
+        }
+
+        const totalRacers = this.raceRivals.length + 1;
+        this.activeObjectiveText = `POS ${position}º/${totalRacers} · CHECKPOINT ${this.raceCpIndex + 1}/${cps.length}${
+          this.raceCpIndex === cps.length - 1 ? ' (META)' : ''
+        }`;
       }
     }
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getGroundHeight } from '../world/CityBuilder.js';
 
 // Shared low-poly reusable geometries & materials (60 FPS, zero per-frame allocations!)
 const CASH_GEO = new THREE.BoxGeometry(0.42, 0.14, 0.24);
@@ -95,9 +96,11 @@ export class StreetLifeSystem {
     this.skidCooldown = 0;
     this._initSkidPool();
 
-    // 3. Interactive Street Choripán Stands
+    // 3. Interactive Street Choripán Stands + Fixed Reusable Smoke Pool (zero allocation in loop!)
     this.choriStands = [];
-    this.grillSmoke = [];
+    this.grillSmokePool = [];
+    this.grillSmokeHead = 0;
+    this._initGrillSmokePool();
     this._buildChoripanStands();
 
     // 4. Animated Plaza Pigeons
@@ -117,6 +120,21 @@ export class StreetLifeSystem {
     }
   }
 
+  _initGrillSmokePool() {
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xcbd3dc,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(GRILL_SMOKE_GEO, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.grillSmokePool.push({ mesh, life: 0, maxLife: 1.5, active: false });
+    }
+  }
+
   _buildChoripanStands() {
     const awningMat = makeAwningTexture();
     const cartMat = new THREE.MeshStandardMaterial({ color: 0x262b34, roughness: 0.65, metalness: 0.35 });
@@ -126,15 +144,16 @@ export class StreetLifeSystem {
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.7 });
 
     const spots = [
-      { x: 24, z: 24, yaw: -Math.PI * 0.75, label: 'Puesto del Obelisco' },
-      { x: 108, z: -26, yaw: Math.PI * 0.5, label: 'Parrilla del Parque' },
-      { x: 168, z: 146, yaw: Math.PI, label: 'Carrito de la Dársena' },
-      { x: -148, z: 122, yaw: 0, label: 'Chori de San Telmo' }
+      { x: 20.5, z: 20.5, yaw: -Math.PI * 0.75, label: 'Puesto del Obelisco' },
+      { x: 92.5, z: -20.5, yaw: Math.PI, label: 'Parrilla del Parque' },
+      { x: 166.0, z: 139.5, yaw: 0, label: 'Carrito de la Dársena' },
+      { x: -139.5, z: 122.0, yaw: -Math.PI * 0.5, label: 'Chori de San Telmo' }
     ];
 
     for (const s of spots) {
       const g = new THREE.Group();
-      g.position.set(s.x, 0.28, s.z);
+      const baseGroundY = getGroundHeight(s.x, s.z);
+      g.position.set(s.x, baseGroundY, s.z);
       g.rotation.y = s.yaw;
 
       // Cart body + stainless steel grill counter
@@ -174,9 +193,26 @@ export class StreetLifeSystem {
       this.scene.add(g);
 
       this.choriStands.push({
+        mesh: g,
+        awning,
+        sign,
+        embers,
+        origX: s.x,
+        origY: baseGroundY,
+        origZ: s.z,
+        origYaw: s.yaw,
         x: s.x,
+        y: baseGroundY,
         z: s.z,
         label: s.label,
+        broken: false,
+        respawnTimer: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        spinX: 0,
+        spinZ: 0,
+        settled: false,
         cooldown: 0,
         smokeTimer: Math.random() * 0.4
       });
@@ -316,11 +352,9 @@ export class StreetLifeSystem {
       const m = this.skidPool[this.skidHead];
       this.skidHead = (this.skidHead + 1) % this.skidPool.length;
       const ox = wheelOffsets[i];
-      m.position.set(
-        vehicle.x + fwdX * rearOff + rgtX * ox,
-        0.045,
-        vehicle.z + fwdZ * rearOff + rgtZ * ox
-      );
+      const sx = vehicle.x + fwdX * rearOff + rgtX * ox;
+      const sz = vehicle.z + fwdZ * rearOff + rgtZ * ox;
+      m.position.set(sx, getGroundHeight(sx, sz) + 0.012, sz);
       m.rotation.y = vehicle.yaw;
       m.visible = true;
     }
@@ -354,6 +388,7 @@ export class StreetLifeSystem {
     if (!player || player.inVehicle || !player.alive) return null;
     for (let i = 0; i < this.choriStands.length; i++) {
       const s = this.choriStands[i];
+      if (s.broken) continue;
       if (Math.hypot(player.x - s.x, player.z - s.z) < 3.6) return s;
     }
     return null;
@@ -380,7 +415,7 @@ export class StreetLifeSystem {
     return true;
   }
 
-  update(dt, player, weapons, hud, audio) {
+  update(dt, player, weapons, hud, audio, vehicles = null, onStandSmash = null) {
     this.time += dt;
 
     // 1. Update & collect 3D Loot Pickups
@@ -434,27 +469,126 @@ export class StreetLifeSystem {
       }
     }
 
-    // 3. Grill ember smoke drifting softly up from nearby Choripán stands
+    // 3. Choripán stands: vehicle smash physics + grill ember smoke (pooled, zero GC!)
     for (let i = 0; i < this.choriStands.length; i++) {
       const s = this.choriStands[i];
+
+      if (!s.broken && vehicles) {
+        // Check vehicle collision against intact Choripán cart!
+        for (let vi = 0; vi < vehicles.length; vi++) {
+          const v = vehicles[vi];
+          if (v.exploded) continue;
+          const dx = s.x - v.x;
+          const dz = s.z - v.z;
+          const hitR = v.halfW + 1.35;
+          if (dx * dx + dz * dz < hitR * hitR) {
+            const spd = Math.hypot(v.vx, v.vz);
+            if (spd > 2.2) {
+              s.broken = true;
+              s.respawnTimer = 90;
+              s.settled = false;
+              const d = Math.hypot(dx, dz) || 1;
+              const launch = Math.min(18, 5.5 + spd * 0.72);
+              s.vx = (v.vx / (spd || 1)) * launch * 0.7 + (dx / d) * launch * 0.45;
+              s.vz = (v.vz / (spd || 1)) * launch * 0.7 + (dz / d) * launch * 0.45;
+              s.vy = Math.min(7.5, 3.4 + spd * 0.22);
+              s.spinX = (Math.random() > 0.5 ? 1 : -1) * (4.5 + spd * 0.25);
+              s.spinZ = (Math.random() > 0.5 ? 1 : -1) * (4.0 + spd * 0.22);
+              // Detach/crumple awning & embers on impact!
+              s.awning.position.set(0.35, 1.55, 0.4);
+              s.awning.rotation.set(0.65, 0.2, 0.45);
+              s.sign.visible = false;
+              s.embers.visible = false;
+              // Tactile vehicle impact slowdown + suspension jolt
+              v.vx *= 0.86;
+              v.vz *= 0.86;
+              if (v.applyCrashJolt) v.applyCrashJolt(-Math.sin(v.yaw), -Math.cos(v.yaw), Math.min(10, 4 + spd * 0.35));
+              if (onStandSmash) onStandSmash(s, v, spd);
+              break;
+            }
+          }
+        }
+      }
+
+      if (s.broken) {
+        s.respawnTimer -= dt;
+        if (
+          s.respawnTimer <= 0 &&
+          Math.hypot(player.x - s.origX, player.z - s.origZ) > 55 &&
+          Math.hypot(player.x - s.x, player.z - s.z) > 55
+        ) {
+          s.broken = false;
+          s.settled = false;
+          s.respawnTimer = 0;
+          s.x = s.origX;
+          s.y = s.origY;
+          s.z = s.origZ;
+          s.vx = 0;
+          s.vy = 0;
+          s.vz = 0;
+          s.spinX = 0;
+          s.spinZ = 0;
+          s.mesh.position.set(s.origX, s.origY, s.origZ);
+          s.mesh.rotation.set(0, s.origYaw, 0);
+          s.awning.position.set(0, 2.42, 0.05);
+          s.awning.rotation.set(0.14, 0, 0);
+          s.sign.visible = true;
+          s.embers.visible = true;
+          continue;
+        }
+        if (!s.settled) {
+          s.vy -= 19.5 * dt;
+          s.x += s.vx * dt;
+          s.z += s.vz * dt;
+          s.y += s.vy * dt;
+          s.mesh.rotation.x += s.spinX * dt;
+          s.mesh.rotation.z += s.spinZ * dt;
+
+          const floorY = getGroundHeight(s.x, s.z) + 0.32;
+          if (s.y <= floorY) {
+            s.y = floorY;
+            if (Math.abs(s.vy) > 1.8) {
+              s.vy = -s.vy * 0.34;
+              s.vx *= 0.62;
+              s.vz *= 0.62;
+              s.spinX *= 0.5;
+              s.spinZ *= 0.5;
+            } else {
+              s.vy = 0;
+              s.vx *= Math.exp(-8 * dt);
+              s.vz *= Math.exp(-8 * dt);
+              s.spinX *= Math.exp(-8 * dt);
+              s.spinZ *= Math.exp(-8 * dt);
+              if (Math.hypot(s.vx, s.vz) < 0.15) s.settled = true;
+            }
+          }
+          s.mesh.position.set(s.x, s.y, s.z);
+        }
+        continue;
+      }
+
       if (Math.hypot(player.x - s.x, player.z - s.z) > 65) continue;
       s.smokeTimer -= dt;
-      if (s.smokeTimer <= 0 && this.grillSmoke.length < 18) {
+      if (s.smokeTimer <= 0) {
         s.smokeTimer = 0.35 + Math.random() * 0.25;
-        const smMat = new THREE.MeshBasicMaterial({ color: 0xcbd3dc, transparent: true, opacity: 0.32, depthWrite: false });
-        const sm = new THREE.Mesh(GRILL_SMOKE_GEO, smMat);
-        sm.position.set(s.x + (Math.random() - 0.5) * 0.5, 1.65, s.z + (Math.random() - 0.5) * 0.5);
-        this.scene.add(sm);
-        this.grillSmoke.push({ mesh: sm, life: 1.5, maxLife: 1.5 });
+        const slot = this.grillSmokePool[this.grillSmokeHead];
+        this.grillSmokeHead = (this.grillSmokeHead + 1) % this.grillSmokePool.length;
+        slot.mesh.position.set(s.x + (Math.random() - 0.5) * 0.5, s.y + 1.38, s.z + (Math.random() - 0.5) * 0.5);
+        slot.mesh.scale.setScalar(1);
+        slot.mesh.material.opacity = 0.32;
+        slot.mesh.visible = true;
+        slot.life = 1.5;
+        slot.maxLife = 1.5;
+        slot.active = true;
       }
     }
-    for (let i = this.grillSmoke.length - 1; i >= 0; i--) {
-      const g = this.grillSmoke[i];
+    for (let i = 0; i < this.grillSmokePool.length; i++) {
+      const g = this.grillSmokePool[i];
+      if (!g.active) continue;
       g.life -= dt;
       if (g.life <= 0) {
-        this.scene.remove(g.mesh);
-        g.mesh.material.dispose();
-        this.grillSmoke.splice(i, 1);
+        g.active = false;
+        g.mesh.visible = false;
       } else {
         g.mesh.position.y += dt * 1.15;
         g.mesh.scale.addScalar(dt * 0.55);
@@ -517,11 +651,30 @@ export class StreetLifeSystem {
   reset() {
     for (const pk of this.pickups) this.scene.remove(pk.group);
     this.pickups = [];
-    for (const m of this.skidPool) m.visible = false;
-    for (const g of this.grillSmoke) {
-      this.scene.remove(g.mesh);
-      g.mesh.material.dispose();
+    for (const s of this.choriStands) {
+      s.broken = false;
+      s.respawnTimer = 0;
+      s.settled = false;
+      s.x = s.origX;
+      s.y = s.origY;
+      s.z = s.origZ;
+      s.vx = 0;
+      s.vy = 0;
+      s.vz = 0;
+      s.spinX = 0;
+      s.spinZ = 0;
+      s.mesh.position.set(s.origX, s.origY, s.origZ);
+      s.mesh.rotation.set(0, s.origYaw, 0);
+      s.awning.position.set(0, 2.42, 0.05);
+      s.awning.rotation.set(0.14, 0, 0);
+      s.sign.visible = true;
+      s.embers.visible = true;
     }
-    this.grillSmoke = [];
+    for (const m of this.skidPool) m.visible = false;
+    for (const g of this.grillSmokePool) {
+      g.active = false;
+      g.life = 0;
+      g.mesh.visible = false;
+    }
   }
 }

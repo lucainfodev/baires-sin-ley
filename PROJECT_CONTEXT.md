@@ -1,9 +1,8 @@
 # BAIRES: SIN LEY — Contexto Completo del Proyecto (Agent Handoff)
 
-> **Última actualización:** v4.2 (`d73db1c` + este archivo)  
-> **Ruta local:** `/home/lucag/Documentos/Baires`  
-> **Repositorio GitHub:** `https://github.com/lucainfodev/baires-sin-ley` (rama `main` — el usuario hace `git push origin main` manualmente si hay commits locales adelantados).  
-> **Tamaño actual del codebase:** ~20.876 líneas en 27 módulos ES6+ bajo `src/`.
+> **Última actualización:** v5.0 Producción  
+> **Repositorio GitHub:** `https://github.com/lucainfodev/baires-sin-ley` (rama `main`)  
+> **Tamaño actual del codebase:** ~22.500 líneas en 27 módulos ES6+ bajo `src/` + **35 pistas de audio reales** en `public/assets/audio/`.
 
 ---
 
@@ -81,8 +80,15 @@
    - `vehicle.beingJacked = true` detiene inmediatamente el agente en `TrafficManager.js` y `PoliceAI.js` manteniendo visible `vehicle.driverMesh` hasta el frame exacto del tirón (`anim.yanked`), donde `vehicle.riderEjected = true` oculta el dummy y spawnea el `NPC` vivo arrojado al pavimento.
 5. **Vehículos y vidrios exactos:**
    - Las lunetas/ventanillas inclinadas usan `buildExactQuadGeo` en `Vehicle.js` (no planos rotados por Euler que se invierten). Las puertas batientes se ocultan cuando `doorOpenAmount <= 0.02` para quedar perfectamente al ras.
-6. **Flota de 10 vehículos y velocidades diferenciadas (`Vehicle.js`):**
-   - `sedan`, `taxi`, `sport`, `suv`, `police` (`Patrullero FPF`), `pickup`, `colectivo`, `moto` (`Moto Urbana 150cc`), `ambulance` (`SAME 107`), `firetruck` (`Autobomba Bomberos 100`).
+6. **Flota de 12 vehículos con suspensión independiente (`Vehicle.js`):**
+   - `sedan`, `taxi`, `compacto` (`Gol / 206`), `sport`, `suv`, `police` (`Patrullero FPF`), `pickup`, `camion` (`MB 1114 / Cargo`), `colectivo`, `moto` (`Moto Urbana 150cc`), `ambulance` (`SAME 107`), `firetruck` (`Autobomba Bomberos 100`).
+   - Cada vehículo tiene suspensión independiente por rueda (`wheelSusp` + `getGroundHeight(x, z)`), neumáticos pinchables (`punctureTireAt`), y luces de sirena sin `PointLight`s dinámicos (pool fijo de 6 luces en `Engine.js` → cero freezes por recompilación de shaders).
+7. **Suite de audio real (`AudioManager.js`, 35 archivos en `public/assets/audio/`):**
+   - Música de portada (`menu-theme.mp3`), 3 radios porteñas reales (`radio_tango`, `radio_rock`, `radio_cumbia` con `preload="none"`), motores reales (ralentí/aceleración en autos, motos y pesados), sirenas FPF y SAME con atenuación 3D + filtro lowpass + Doppler, lluvia/tráfico/fuego ambiental, armas con recorte de tiro único + detección de onset, pasos, puertas, choques, dolor del jugador y UI hover/click.
+8. **Campaña de 9 misiones + Actividades + Propiedades:**
+   - 6 misiones noir + 3 carreras clandestinas con rivales IA (`PICADA EN LA 9 DE JULIO`, `MOTO-GP CLANDESTINO`, `GRAN PREMIO DE BAIRES`), todas rejugables desde Pausa → Progreso.
+   - 4 modos de servicio con `T`: Taxista, Vigilante (FPF), Paramédico (SAME 107) y Bombero (Autobomba).
+   - 3 propiedades comprables con renta pasiva (Depto San Telmo, Bar El Farolito San Telmo, Quinta Los Robles Belgrano) + munición de reserva finita comprable en Armería El Fierro.
 
 ---
 

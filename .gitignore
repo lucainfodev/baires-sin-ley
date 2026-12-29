@@ -1,5 +1,6 @@
 node_modules/
 dist/
+Musica/
 .impeccable/
 .DS_Store
 *.log

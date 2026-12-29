@@ -233,26 +233,56 @@ export class EmergencyServices {
     this.hud = hud;
     this.audio = audio;
 
-    this.ambulanceUnit = null; // { vehicle, state, targetNpc, crew: [], timer, stuckTimer, revTimer }
-    this.fireUnit = null;      // { vehicle, state, targetVeh, targetFireZone, crew: [], timer, stuckTimer, revTimer }
+    this.ambulanceUnit = null; // { vehicle, state, stateTimer, targetNpc, crew: [], timer, stuckTimer, revTimer }
+    this.fireUnit = null;      // { vehicle, state, stateTimer, targetVeh, targetFireZone, crew: [], timer, stuckTimer, revTimer }
     this.scanTimer = 0;
 
-    this.waterParticles = [];
-    this.steamParticles = [];
+    // Fixed reusable particle pools (zero runtime GPU allocations!)
+    this.waterPool = [];
+    for (let i = 0; i < 64; i++) {
+      const m = new THREE.Mesh(WATER_DROP_GEO, WATER_MAT);
+      m.visible = false;
+      this.scene.add(m);
+      this.waterPool.push({ mesh: m, active: false, vx: 0, vy: 0, vz: 0, life: 0 });
+    }
+    this.steamPool = [];
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xdce6f2,
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false
+      });
+      const m = new THREE.Mesh(STEAM_GEO, mat);
+      m.visible = false;
+      this.scene.add(m);
+      this.steamPool.push({ mesh: m, active: false, life: 0, maxLife: 0.75 });
+    }
   }
 
   reset() {
+    if (this.ambulanceUnit?.targetNpc) {
+      this.ambulanceUnit.targetNpc.beingTreated = false;
+    }
     this._despawnUnit(this.ambulanceUnit);
     this.ambulanceUnit = null;
     this._despawnUnit(this.fireUnit);
     this.fireUnit = null;
-    for (const p of this.waterParticles) this.scene.remove(p.mesh);
-    this.waterParticles = [];
-    for (const s of this.steamParticles) {
-      this.scene.remove(s.mesh);
-      s.mesh.material.dispose();
+    for (let i = this.allVehicles.length - 1; i >= 0; i--) {
+      const v = this.allVehicles[i];
+      if ((v.type === 'ambulance' || v.type === 'firetruck') && !v.driver) {
+        this.allVehicles.splice(i, 1);
+        v.dispose();
+      }
     }
-    this.steamParticles = [];
+    for (let i = 0; i < this.waterPool.length; i++) {
+      this.waterPool[i].active = false;
+      this.waterPool[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.steamPool.length; i++) {
+      this.steamPool[i].active = false;
+      this.steamPool[i].mesh.visible = false;
+    }
   }
 
   _despawnUnit(unit) {
@@ -318,39 +348,40 @@ export class EmergencyServices {
   }
 
   _spawnWaterStream(ox, oy, oz, tx, ty, tz, count = 2) {
-    if (this.waterParticles.length > 64) return;
     const dx = tx - ox;
     const dy = ty - oy;
     const dz = tz - oz;
     const dist = Math.hypot(dx, dy, dz) || 1;
     const spd = Math.min(26, Math.max(12, dist * 1.9));
 
-    for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(WATER_DROP_GEO, WATER_MAT);
-      m.position.set(ox, oy, oz);
-      this.scene.add(m);
-      this.waterParticles.push({
-        mesh: m,
-        vx: (dx / dist) * spd + (Math.random() - 0.5) * 1.4,
-        vy: (dy / dist) * spd + 2.6 + Math.random() * 1.0,
-        vz: (dz / dist) * spd + (Math.random() - 0.5) * 1.4,
-        life: 0.55
-      });
+    let spawned = 0;
+    for (let i = 0; i < this.waterPool.length && spawned < count; i++) {
+      const slot = this.waterPool[i];
+      if (slot.active) continue;
+      slot.active = true;
+      slot.mesh.position.set(ox, oy, oz);
+      slot.mesh.visible = true;
+      slot.vx = (dx / dist) * spd + (Math.random() - 0.5) * 1.4;
+      slot.vy = (dy / dist) * spd + 2.6 + Math.random() * 1.0;
+      slot.vz = (dz / dist) * spd + (Math.random() - 0.5) * 1.4;
+      slot.life = 0.55;
+      spawned++;
     }
   }
 
   _spawnSteam(x, z) {
-    if (this.steamParticles.length > 24) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xdce6f2,
-      transparent: true,
-      opacity: 0.46,
-      depthWrite: false
-    });
-    const m = new THREE.Mesh(STEAM_GEO, mat);
-    m.position.set(x + (Math.random() - 0.5) * 1.4, 0.9, z + (Math.random() - 0.5) * 1.4);
-    this.scene.add(m);
-    this.steamParticles.push({ mesh: m, life: 0.75, maxLife: 0.75 });
+    for (let i = 0; i < this.steamPool.length; i++) {
+      const slot = this.steamPool[i];
+      if (slot.active) continue;
+      slot.active = true;
+      slot.life = 0.75;
+      slot.maxLife = 0.75;
+      slot.mesh.position.set(x + (Math.random() - 0.5) * 1.4, 0.9, z + (Math.random() - 0.5) * 1.4);
+      slot.mesh.scale.set(1, 1, 1);
+      slot.mesh.material.opacity = 0.46;
+      slot.mesh.visible = true;
+      return;
+    }
   }
 
   /**
@@ -398,8 +429,22 @@ export class EmergencyServices {
       if (!this.fireUnit) this._tryDispatchFiretruck(player, weapons);
     }
 
-    this._updateAmbulance(dt, player, collisions, onCrash);
+    this._updateAmbulance(dt, player, npcManager, collisions, onCrash);
     this._updateFiretruck(dt, player, collisions, onCrash);
+
+    // Reap abandoned/exploded emergency vehicles so allVehicles & VRAM never leak!
+    for (let i = this.allVehicles.length - 1; i >= 0; i--) {
+      const v = this.allVehicles[i];
+      if (!v.exploded) continue;
+      if (v.type !== 'ambulance' && v.type !== 'firetruck') continue;
+      if (v === player.inVehicle || v.driver === player) continue;
+      if (this.ambulanceUnit?.vehicle === v || this.fireUnit?.vehicle === v) continue;
+      const distSq = (v.x - player.x) * (v.x - player.x) + (v.z - player.z) * (v.z - player.z);
+      if ((v.wreckAge > 18 && distSq > 45 * 45) || v.wreckAge > 40) {
+        this.allVehicles.splice(i, 1);
+        v.dispose();
+      }
+    }
   }
 
   _tryDispatchAmbulance(player, npcManager) {
@@ -426,6 +471,7 @@ export class EmergencyServices {
     this.ambulanceUnit = {
       vehicle: v,
       state: 'enroute', // 'enroute' | 'treating' | 'boarding' | 'departing'
+      stateTimer: 0,
       targetNpc: victim,
       crew: [],
       timer: 0,
@@ -436,7 +482,7 @@ export class EmergencyServices {
     };
   }
 
-  _updateAmbulance(dt, player, collisions, onCrash) {
+  _updateAmbulance(dt, player, npcManager, collisions, onCrash) {
     const u = this.ambulanceUnit;
     if (!u) return;
     const v = u.vehicle;
@@ -450,16 +496,22 @@ export class EmergencyServices {
       return;
     }
 
+    u.stateTimer += dt;
+    const npc = u.targetNpc;
+    const npcValid = !!(npc && (!npcManager || npcManager.civilians.includes(npc)));
+
     if (u.state === 'enroute') {
-      const npc = u.targetNpc;
-      if (!npc || npc.alive) {
+      if (!npcValid || npc.alive || u.stateTimer > 35) {
+        if (npc) npc.beingTreated = false;
         u.state = 'departing';
+        u.stateTimer = 0;
         v.sirenActive = false;
         return;
       }
       const arrived = this._driveUnitTo(dt, u, npc.x, npc.z, 10.5, collisions, onCrash);
       if (arrived) {
         u.state = 'treating';
+        u.stateTimer = 0;
         u.timer = 3.2;
         for (const side of [-1, 1]) {
           const sx = v.x + Math.cos(v.yaw) * (v.halfW + 1.1) * side;
@@ -470,7 +522,12 @@ export class EmergencyServices {
       }
     } else if (u.state === 'treating') {
       v.updatePhysics(dt, { throttle: 0, steer: 0, handbrake: true }, collisions, onCrash);
-      const npc = u.targetNpc;
+      if (!npcValid || npc.alive) {
+        if (npc) npc.beingTreated = false;
+        u.state = 'boarding';
+        u.stateTimer = 0;
+        return;
+      }
       let allClose = true;
       for (let i = 0; i < u.crew.length; i++) {
         const med = u.crew[i];
@@ -485,23 +542,24 @@ export class EmergencyServices {
       }
       if (allClose) {
         u.timer -= dt;
-        if (u.timer <= 0) {
-          // 70% revive pedestrian on the spot; 30% lift & evacuate into ambulance!
-          if (Math.random() < 0.72) {
-            npc.revive();
-            if (Math.hypot(player.x - npc.x, player.z - npc.z) < 55 && this.hud) {
-              this.hud.showSubtitle('SAME 107:', 'Paramédicos reanimaron a un herido en la vía pública.');
-            }
-          } else {
-            npc.beingTreated = false;
-            npc.deathTimer = 0;
-            npc.mesh.visible = false;
-            if (Math.hypot(player.x - npc.x, player.z - npc.z) < 55 && this.hud) {
-              this.hud.showSubtitle('SAME 107:', 'Ambulancia retiró al caído hacia el Hospital Porteño.');
-            }
+      }
+      if ((allClose && u.timer <= 0) || u.stateTimer > 16) {
+        // 70% revive pedestrian on the spot; 30% lift & evacuate into ambulance!
+        if (Math.random() < 0.72) {
+          npc.revive();
+          if (Math.hypot(player.x - npc.x, player.z - npc.z) < 55 && this.hud) {
+            this.hud.showSubtitle('SAME 107:', 'Paramédicos reanimaron a un herido en la vía pública.');
           }
-          u.state = 'boarding';
+        } else {
+          npc.beingTreated = false;
+          npc.deathTimer = 0;
+          npc.mesh.visible = false;
+          if (Math.hypot(player.x - npc.x, player.z - npc.z) < 55 && this.hud) {
+            this.hud.showSubtitle('SAME 107:', 'Ambulancia retiró al caído hacia el Hospital Porteño.');
+          }
         }
+        u.state = 'boarding';
+        u.stateTimer = 0;
       }
     } else if (u.state === 'boarding') {
       v.updatePhysics(dt, { throttle: 0, steer: 0, handbrake: true }, collisions, onCrash);
@@ -510,15 +568,20 @@ export class EmergencyServices {
         const d = med.moveToward(dt, v.x, v.z, 4.2, collisions);
         if (d > 2.4) allBack = false;
       }
-      if (allBack) {
+      if (allBack || u.stateTimer > 12) {
         for (const c of u.crew) c.dispose();
         u.crew = [];
         v.sirenActive = false;
         u.state = 'departing';
+        u.stateTimer = 0;
       }
     } else if (u.state === 'departing') {
       this._driveUnitTo(dt, u, u.departX, u.departZ, 6, collisions, onCrash);
-      if (Math.hypot(v.x - player.x, v.z - player.z) > 135 || Math.hypot(v.x - u.departX, v.z - u.departZ) < 12) {
+      if (
+        u.stateTimer > 22 ||
+        Math.hypot(v.x - player.x, v.z - player.z) > 135 ||
+        Math.hypot(v.x - u.departX, v.z - u.departZ) < 12
+      ) {
         this._despawnUnit(u);
         this.ambulanceUnit = null;
       }
@@ -569,6 +632,7 @@ export class EmergencyServices {
     this.fireUnit = {
       vehicle: truck,
       state: 'enroute',
+      stateTimer: 0,
       targetVeh,
       targetZone,
       fx,
@@ -594,24 +658,29 @@ export class EmergencyServices {
       return;
     }
 
-    if (u.targetVeh) {
+    u.stateTimer += dt;
+
+    const targetVehAlive = !!(u.targetVeh && this.allVehicles.includes(u.targetVeh));
+    if (targetVehAlive) {
       u.fx = u.targetVeh.x;
       u.fz = u.targetVeh.z;
     }
 
     const fireStillActive =
-      (u.targetVeh && (u.targetVeh.isOnFire || u.targetVeh.postExplodeFireTimer > 0.2)) ||
+      (targetVehAlive && (u.targetVeh.isOnFire || u.targetVeh.postExplodeFireTimer > 0.2)) ||
       (u.targetZone && u.targetZone.life > 0.2);
 
     if (u.state === 'enroute') {
-      if (!fireStillActive) {
+      if (!fireStillActive || u.stateTimer > 35) {
         u.state = 'departing';
+        u.stateTimer = 0;
         v.sirenActive = false;
         return;
       }
       const arrived = this._driveUnitTo(dt, u, u.fx, u.fz, 14.5, collisions, onCrash);
       if (arrived) {
         u.state = 'fighting';
+        u.stateTimer = 0;
         u.timer = 3.8;
         for (const side of [-1, 1]) {
           const sx = v.x + Math.cos(v.yaw) * (v.halfW + 1.3) * side;
@@ -642,14 +711,15 @@ export class EmergencyServices {
 
       if (Math.random() < 0.35) this._spawnSteam(u.fx, u.fz);
       u.timer -= dt;
-      if (u.timer <= 0 || !fireStillActive) {
-        if (u.targetVeh) u.targetVeh.extinguishFire();
+      if (u.timer <= 0 || !fireStillActive || u.stateTimer > 16) {
+        if (targetVehAlive) u.targetVeh.extinguishFire();
         if (u.targetZone) u.targetZone.life = Math.min(u.targetZone.life, 0.15);
         for (let k = 0; k < 5; k++) this._spawnSteam(u.fx, u.fz);
         if (Math.hypot(player.x - u.fx, player.z - u.fz) < 65 && this.hud) {
           this.hud.showSubtitle('BOMBEROS 100:', 'Incendio controlado y sofocado en la vía pública.');
         }
         u.state = 'boarding';
+        u.stateTimer = 0;
       }
     } else if (u.state === 'boarding') {
       v.updatePhysics(dt, { throttle: 0, steer: 0, handbrake: true }, collisions, onCrash);
@@ -658,15 +728,20 @@ export class EmergencyServices {
         const d = ff.moveToward(dt, v.x, v.z, 4.4, collisions);
         if (d > 2.8) allBack = false;
       }
-      if (allBack) {
+      if (allBack || u.stateTimer > 12) {
         for (const c of u.crew) c.dispose();
         u.crew = [];
         v.sirenActive = false;
         u.state = 'departing';
+        u.stateTimer = 0;
       }
     } else if (u.state === 'departing') {
       this._driveUnitTo(dt, u, u.departX, u.departZ, 6, collisions, onCrash);
-      if (Math.hypot(v.x - player.x, v.z - player.z) > 145 || Math.hypot(v.x - u.departX, v.z - u.departZ) < 12) {
+      if (
+        u.stateTimer > 22 ||
+        Math.hypot(v.x - player.x, v.z - player.z) > 145 ||
+        Math.hypot(v.x - u.departX, v.z - u.departZ) < 12
+      ) {
         this._despawnUnit(u);
         this.fireUnit = null;
       }
@@ -674,12 +749,13 @@ export class EmergencyServices {
   }
 
   _updateParticles(dt) {
-    for (let i = this.waterParticles.length - 1; i >= 0; i--) {
-      const p = this.waterParticles[i];
+    for (let i = 0; i < this.waterPool.length; i++) {
+      const p = this.waterPool[i];
+      if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0 || p.mesh.position.y < 0.08) {
-        this.scene.remove(p.mesh);
-        this.waterParticles.splice(i, 1);
+        p.active = false;
+        p.mesh.visible = false;
       } else {
         p.vy -= 14 * dt;
         p.mesh.position.x += p.vx * dt;
@@ -687,13 +763,13 @@ export class EmergencyServices {
         p.mesh.position.z += p.vz * dt;
       }
     }
-    for (let i = this.steamParticles.length - 1; i >= 0; i--) {
-      const s = this.steamParticles[i];
+    for (let i = 0; i < this.steamPool.length; i++) {
+      const s = this.steamPool[i];
+      if (!s.active) continue;
       s.life -= dt;
       if (s.life <= 0) {
-        this.scene.remove(s.mesh);
-        s.mesh.material.dispose();
-        this.steamParticles.splice(i, 1);
+        s.active = false;
+        s.mesh.visible = false;
       } else {
         s.mesh.position.y += dt * 2.8;
         s.mesh.scale.addScalar(dt * 1.4);

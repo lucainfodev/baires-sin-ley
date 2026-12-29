@@ -9,10 +9,18 @@ export class CollisionSystem {
     this.cellSize = cellSize;
     this.boxes = [];
     this.grid = new Map();
+
+    // Zero-GC scratch buffers & query deduplication stamp
+    this._queryBuf = [];
+    this._queryStamp = 0;
+    this._samples5 = [1, 0.5, 0, -0.5, -1];
+    this._samples3 = [1, 0, -1];
+    this._circleRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+    this._vehicleRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   }
 
   _cellKey(cx, cz) {
-    return `${cx},${cz}`;
+    return (cx + 512) * 1024 + (cz + 512);
   }
 
   addBox(minX, minZ, maxX, maxZ, maxY = 20, tag = 'building') {
@@ -24,7 +32,8 @@ export class CollisionSystem {
       maxZ,
       minY: 0,
       maxY,
-      tag
+      tag,
+      _qStamp: 0
     };
     this.boxes.push(box);
 
@@ -53,8 +62,9 @@ export class CollisionSystem {
     const cz0 = Math.floor(minZ / this.cellSize);
     const cz1 = Math.floor(maxZ / this.cellSize);
 
-    const seen = new Set();
-    const result = [];
+    const stamp = ++this._queryStamp;
+    const result = this._queryBuf;
+    result.length = 0;
 
     for (let cx = cx0; cx <= cx1; cx++) {
       for (let cz = cz0; cz <= cz1; cz++) {
@@ -62,8 +72,8 @@ export class CollisionSystem {
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const b = list[i];
-          if (!seen.has(b.id)) {
-            seen.add(b.id);
+          if (b._qStamp !== stamp) {
+            b._qStamp = stamp;
             result.push(b);
           }
         }
@@ -72,37 +82,76 @@ export class CollisionSystem {
     return result;
   }
 
+  _clampWorld(res, pad) {
+    const pierMinZ = 38 + pad;
+    const pierMaxZ = 50 - pad;
+    const pierMaxX = 328;
+
+    if (res.x > this.worldMax - pad) {
+      // Already out on the Puerto Pier: clamp z inside pier rails instead of teleporting x back
+      const clampMinZ = Math.max(37.5, pierMinZ);
+      const clampMaxZ = Math.min(50.5, pierMaxZ);
+      if (res.z < clampMinZ) {
+        res.z = clampMinZ;
+        res.hit = true;
+        res.normalZ = 1;
+      } else if (res.z > clampMaxZ) {
+        res.z = clampMaxZ;
+        res.hit = true;
+        res.normalZ = -1;
+      }
+      if (res.x > pierMaxX) {
+        res.x = pierMaxX;
+        res.hit = true;
+        res.normalX = -1;
+      }
+      return;
+    }
+
+    const eastMax = res.z >= pierMinZ && res.z <= pierMaxZ ? pierMaxX : this.worldMax - pad;
+    if (res.x < this.worldMin + pad) {
+      res.x = this.worldMin + pad;
+      res.hit = true;
+      res.normalX = 1;
+    } else if (res.x > eastMax) {
+      res.x = eastMax;
+      res.hit = true;
+      res.normalX = -1;
+    }
+    if (res.z < this.worldMin + pad) {
+      res.z = this.worldMin + pad;
+      res.hit = true;
+      res.normalZ = 1;
+    } else if (res.z > this.worldMax - pad) {
+      res.z = this.worldMax - pad;
+      res.hit = true;
+      res.normalZ = -1;
+    }
+  }
+
   /**
    * Resolve a 2D circle against static AABBs + world boundaries.
    * Guarantees smooth sliding and zero tunneling/sticking.
+   * Allows walking onto the Puerto Pier (z in [38, 50], x up to 328).
    */
   resolveCircle(x, z, radius) {
-    let rx = x;
-    let rz = z;
-    let hit = false;
-    let normalX = 0;
-    let normalZ = 0;
+    const out = this._circleRes;
+    out.x = x;
+    out.z = z;
+    out.hit = false;
+    out.normalX = 0;
+    out.normalZ = 0;
 
-    // World boundary clamp (east side is Río de la Plata quay wall at +303)
     const pad = radius + 0.5;
-    if (rx < this.worldMin + pad) {
-      rx = this.worldMin + pad;
-      hit = true;
-      normalX = 1;
-    } else if (rx > this.worldMax - pad) {
-      rx = this.worldMax - pad;
-      hit = true;
-      normalX = -1;
-    }
-    if (rz < this.worldMin + pad) {
-      rz = this.worldMin + pad;
-      hit = true;
-      normalZ = 1;
-    } else if (rz > this.worldMax - pad) {
-      rz = this.worldMax - pad;
-      hit = true;
-      normalZ = -1;
-    }
+
+    // Initial clamp before spatial query
+    this._clampWorld(out, pad);
+
+    let rx = out.x;
+    let rz = out.z;
+    let hit = out.hit;
+    let normalX = out.normalX;
+    let normalZ = out.normalZ;
 
     const candidates = this.queryArea(rx - radius - 1, rz - radius - 1, rx + radius + 1, rz + radius + 1);
 
@@ -157,7 +206,16 @@ export class CollisionSystem {
       }
     }
 
-    return { x: rx, z: rz, hit, normalX, normalZ };
+    out.x = rx;
+    out.z = rz;
+    out.hit = hit;
+    out.normalX = normalX;
+    out.normalZ = normalZ;
+
+    // Re-apply world boundary clamp AFTER pushout so entities can never be pushed out of bounds
+    this._clampWorld(out, pad);
+
+    return out;
   }
 
   /**
@@ -176,8 +234,8 @@ export class CollisionSystem {
     let nx = 0;
     let nz = 0;
 
-    // 5 samples for buses/long trucks, 3 samples for standard cars
-    const sampleFracs = halfL > 3.2 ? [1, 0.5, 0, -0.5, -1] : [1, 0, -1];
+    // 5 samples for buses/long trucks, 3 samples for standard cars (pre-allocated)
+    const sampleFracs = halfL > 3.2 ? this._samples5 : this._samples3;
     for (let i = 0; i < sampleFracs.length; i++) {
       const o = sampleFracs[i] * maxOffset;
       const cx = rx + sinY * o;
@@ -192,12 +250,18 @@ export class CollisionSystem {
       }
     }
 
-    return { x: rx, z: rz, hit, normalX: nx, normalZ: nz };
+    const out = this._vehicleRes;
+    out.x = rx;
+    out.z = rz;
+    out.hit = hit;
+    out.normalX = nx;
+    out.normalZ = nz;
+    return out;
   }
 
   /**
    * 3D Raycast against static AABBs (used for camera anti-clipping & gunfire).
-   * Returns { hit, distance, point, box } or null.
+   * Returns { hit, distance, x, y, z, box } or null.
    */
   raycastStatic(ox, oy, oz, dx, dy, dz, maxDist = 120) {
     const ex = ox + dx * maxDist;
@@ -211,25 +275,58 @@ export class CollisionSystem {
     let closestT = maxDist;
     let hitBox = null;
 
-    const invDx = Math.abs(dx) > 1e-6 ? 1 / dx : 1e9;
-    const invDy = Math.abs(dy) > 1e-6 ? 1 / dy : 1e9;
-    const invDz = Math.abs(dz) > 1e-6 ? 1 / dz : 1e9;
+    const invDx = Math.abs(dx) > 1e-6 ? 1 / dx : Infinity;
+    const invDy = Math.abs(dy) > 1e-6 ? 1 / dy : Infinity;
+    const invDz = Math.abs(dz) > 1e-6 ? 1 / dz : Infinity;
 
     for (let i = 0; i < candidates.length; i++) {
       const b = candidates[i];
-      const t1 = (b.minX - ox) * invDx;
-      const t2 = (b.maxX - ox) * invDx;
-      const t3 = (b.minY - oy) * invDy;
-      const t4 = (b.maxY - oy) * invDy;
-      const t5 = (b.minZ - oz) * invDz;
-      const t6 = (b.maxZ - oz) * invDz;
 
-      const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4), Math.min(t5, t6));
-      const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4), Math.max(t5, t6));
+      let txMin, txMax;
+      if (invDx === Infinity) {
+        if (ox < b.minX || ox > b.maxX) continue;
+        txMin = -Infinity;
+        txMax = Infinity;
+      } else {
+        const t1 = (b.minX - ox) * invDx;
+        const t2 = (b.maxX - ox) * invDx;
+        txMin = t1 < t2 ? t1 : t2;
+        txMax = t1 < t2 ? t2 : t1;
+      }
 
-      if (tmax >= 0 && tmin <= tmax && tmin >= 0 && tmin < closestT) {
-        closestT = tmin;
-        hitBox = b;
+      let tyMin, tyMax;
+      if (invDy === Infinity) {
+        if (oy < b.minY || oy > b.maxY) continue;
+        tyMin = -Infinity;
+        tyMax = Infinity;
+      } else {
+        const t3 = (b.minY - oy) * invDy;
+        const t4 = (b.maxY - oy) * invDy;
+        tyMin = t3 < t4 ? t3 : t4;
+        tyMax = t3 < t4 ? t4 : t3;
+      }
+
+      let tzMin, tzMax;
+      if (invDz === Infinity) {
+        if (oz < b.minZ || oz > b.maxZ) continue;
+        tzMin = -Infinity;
+        tzMax = Infinity;
+      } else {
+        const t5 = (b.minZ - oz) * invDz;
+        const t6 = (b.maxZ - oz) * invDz;
+        tzMin = t5 < t6 ? t5 : t6;
+        tzMax = t5 < t6 ? t6 : t5;
+      }
+
+      const tmin = Math.max(txMin, tyMin, tzMin);
+      const tmax = Math.min(txMax, tyMax, tzMax);
+
+      if (tmax >= 0 && tmin <= tmax) {
+        const hitT = tmin >= 0 ? tmin : 0.01;
+        if (hitT < closestT) {
+          closestT = hitT;
+          hitBox = b;
+        }
       }
     }
 

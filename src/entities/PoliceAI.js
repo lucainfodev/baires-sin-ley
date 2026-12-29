@@ -11,8 +11,26 @@ const POLICE_ROLES = [
   { name: 'interceptor', speedMult: 1.0, accelMult: 0.96, leadTime: 0.72, latOffset: 0, standOff: 7.0, wobbleAmp: 0.17 },
   { name: 'flanker_r', speedMult: 0.94, accelMult: 0.9, leadTime: 1.05, latOffset: 7.2, standOff: 12.0, wobbleAmp: 0.22 },
   { name: 'flanker_l', speedMult: 0.9, accelMult: 0.86, leadTime: 1.25, latOffset: -7.2, standOff: 15.0, wobbleAmp: 0.24 },
-  { name: 'blocker', speedMult: 0.84, accelMult: 0.82, leadTime: 1.55, latOffset: 3.5, standOff: 18.0, wobbleAmp: 0.2 }
+  { name: 'blocker', speedMult: 0.84, accelMult: 0.82, leadTime: 1.55, latOffset: 3.5, standOff: 18.0, wobbleAmp: 0.2 },
+  { name: 'tactical_ram', speedMult: 1.02, accelMult: 0.98, leadTime: 0.58, latOffset: -3.8, standOff: 6.5, wobbleAmp: 0.15 }
 ];
+
+// Shared FPF (Fuerza Policial Federal) Roadblock Cone Geometries & Materials (zero per-spawn allocations!)
+const CONE_BASE_GEO = new THREE.BoxGeometry(0.46, 0.06, 0.46);
+const CONE_BODY_GEO = new THREE.ConeGeometry(0.18, 0.68, 10);
+const CONE_STRIPE_GEO = new THREE.CylinderGeometry(0.088, 0.125, 0.16, 10);
+const CONE_ORANGE_MAT = new THREE.MeshStandardMaterial({
+  color: 0xff5a12,
+  roughness: 0.45,
+  emissive: 0x3a1000,
+  emissiveIntensity: 0.35
+});
+const CONE_WHITE_MAT = new THREE.MeshStandardMaterial({
+  color: 0xf4f7fb,
+  roughness: 0.32,
+  emissive: 0x22262b,
+  emissiveIntensity: 0.4
+});
 
 // Shared FPF (Fuerza Policial Federal) Officer Accessories (sculpted human anatomy comes from HUMAN_GEO!)
 const COP_CAP_TOP_GEO = new THREE.CylinderGeometry(0.155, 0.132, 0.085, 14);
@@ -50,12 +68,16 @@ export class PoliceOfficer {
     this.deathTimer = 0;
     this.walkCycle = Math.random() * 6;
     this.fireCooldown = 0.9 + Math.random() * 0.7 + spawnDelay;
+    this.strafeDir = Math.random() > 0.5 ? 1 : -1;
+    this.strafeTimer = 1.6 + Math.random() * 1.4;
+    this.fromRoadblock = false;
     this.tackleCooldown = 0.65;
     this.cuffPhase = 0;
     this.recoilKick = 0;
     this.hitStaggerTimer = 0;
     this.hitDirX = 0;
     this.hitDirZ = 1;
+    this._updateResult = { distToPlayer: Infinity, hasLOS: false, tackledPlayer: false };
     this.ragActive = false;
     this.ragVx = 0;
     this.ragVy = 0;
@@ -338,10 +360,14 @@ export class PoliceOfficer {
   }
 
   update(dt, player, wantedStars, collisions, vehicles, onOfficerShoot) {
+    const out = this._updateResult;
     if (!this.alive) {
       this._updateRagdoll(dt, collisions);
       this.deathTimer -= dt;
-      return { distToPlayer: Infinity, hasLOS: false, tackledPlayer: false };
+      out.distToPlayer = Infinity;
+      out.hasLOS = false;
+      out.tackledPlayer = false;
+      return out;
     }
 
     this.marker.rotation.y += dt * 3.5;
@@ -359,13 +385,20 @@ export class PoliceOfficer {
       const hitR = v.halfW + 0.78;
       if (dx * dx + dz * dz < hitR * hitR) {
         this._knockbackFromVehicle(v);
-        return { distToPlayer: Infinity, hasLOS: false, tackledPlayer: false };
+        out.distToPlayer = Infinity;
+        out.hasLOS = false;
+        out.tackledPlayer = false;
+        return out;
       }
     }
 
     // Active bullet hit-stagger flinch!
     if (this.hitStaggerTimer > 0) {
       this.hitStaggerTimer = Math.max(0, this.hitStaggerTimer - dt);
+      if (this.hitStaggerTimer <= 0) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.3;
+      }
       const t = this.hitStaggerTimer / 0.34;
       const pulse = Math.sin(t * Math.PI);
       this.x += this.hitDirX * (2.2 * t) * dt;
@@ -381,17 +414,22 @@ export class PoliceOfficer {
       this.leftArm.rotation.x = -0.95 * pulse;
       this.mesh.position.set(this.x, this.y, this.z);
       this.mesh.rotation.y = this.yaw;
-      return { distToPlayer: Math.hypot(player.x - this.x, player.z - this.z), hasLOS: false, tackledPlayer: false };
+      out.distToPlayer = Math.hypot(player.x - this.x, player.z - this.z);
+      out.hasLOS = false;
+      out.tackledPlayer = false;
+      return out;
     }
 
     const dx = player.x - this.x;
     const dz = player.z - this.z;
     const dist = Math.hypot(dx, dz) || 1;
+    const nx = dx / dist;
+    const nz = dz / dist;
     this.yaw = Math.atan2(dx, dz);
 
     const hasLOS =
       dist < 62 &&
-      !collisions.raycastStatic(this.x, 1.45, this.z, dx / dist, 0, dz / dist, Math.max(0.5, dist - 0.8));
+      !collisions.raycastStatic(this.x, 1.45, this.z, nx, 0, nz, Math.max(0.5, dist - 0.8));
 
     const playerSpd = player.inVehicle
       ? Math.hypot(player.inVehicle.vx, player.inVehicle.vz)
@@ -399,11 +437,42 @@ export class PoliceOfficer {
 
     let tackledPlayer = false;
 
-    // Sprint in pursuit with full athletic lean, torso counter-twist & pumping knees!
-    if (dist > 1.75) {
+    // Tactical lateral combat strafing while firing at range (7–20m) on 2+ stars!
+    if (wantedStars >= 2 && dist >= 7.0 && dist <= 20.0 && hasLOS && player.alive) {
+      this.strafeTimer -= dt;
+      if (this.strafeTimer <= 0) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.3;
+      }
+
+      const px = -nz * this.strafeDir;
+      const pz = nx * this.strafeDir;
+      const fwdBias = dist > 15.0 ? 0.85 : 0;
+      this.x += (px * 2.45 + nx * fwdBias) * dt;
+      this.z += (pz * 2.45 + nz * fwdBias) * dt;
+      const res = collisions.resolveCircle(this.x, this.z, this.radius);
+      this.x = res.x;
+      this.z = res.z;
+      if (res.hit) {
+        this.strafeDir = -this.strafeDir;
+        this.strafeTimer = 1.6 + Math.random() * 1.3;
+      }
+
+      this.walkCycle += dt * 7.2;
+      const s = Math.sin(this.walkCycle);
+      const c = Math.cos(this.walkCycle);
+      this.leftLeg.rotation.x = s * 0.44;
+      this.rightLeg.rotation.x = -s * 0.44;
+      this.leftKnee.rotation.x = Math.max(0.08, -s * 0.52);
+      this.rightKnee.rotation.x = Math.max(0.08, s * 0.52);
+      this.bodyPivot.rotation.z = s * 0.035;
+      this.upperBody.position.y = 0.84 + Math.abs(c) * 0.03;
+      this.upperBody.rotation.x = 0.08;
+    } else if (dist > 1.75) {
+      // Sprint in pursuit with full athletic lean, torso counter-twist & pumping knees!
       const chaseSpeed = dist > 10 ? 5.95 : 5.35;
-      this.x += (dx / dist) * chaseSpeed * dt;
-      this.z += (dz / dist) * chaseSpeed * dt;
+      this.x += nx * chaseSpeed * dt;
+      this.z += nz * chaseSpeed * dt;
       const res = collisions.resolveCircle(this.x, this.z, this.radius);
       this.x = res.x;
       this.z = res.z;
@@ -474,7 +543,10 @@ export class PoliceOfficer {
     this.mesh.position.set(this.x, this.y, this.z);
     this.mesh.rotation.y = this.yaw;
 
-    return { distToPlayer: dist, hasLOS, tackledPlayer };
+    out.distToPlayer = dist;
+    out.hasLOS = hasLOS;
+    out.tackledPlayer = tackledPlayer;
+    return out;
   }
 
   dispose() {
@@ -494,6 +566,10 @@ export class PoliceAI {
     this.allVehicles = allVehicles;
     this.units = [];
     this.officers = [];
+    this._livingOfficers = [];
+    this.roadblockProps = [];
+    this.roadblockVehicles = [];
+    this.roadblockCooldown = 0;
 
     this.wantedStars = 0;
     this.minMissionStars = 0;
@@ -536,7 +612,15 @@ export class PoliceAI {
     this.lastPoliceDamageTime = performance.now();
   }
 
-  clearWanted() {
+  clearWanted(respectMissionMin = false) {
+    if (respectMissionMin && this.minMissionStars > 0) {
+      this.wantedStars = this.minMissionStars;
+      this.isEvading = false;
+      this.evasionTimer = 0;
+      this.bustedProgress = 0;
+      this.arrestSequence = null;
+      return;
+    }
     this.wantedStars = 0;
     this.minMissionStars = 0;
     this.isEvading = false;
@@ -548,6 +632,12 @@ export class PoliceAI {
       u.deployedOfficers = false;
     }
     this._clearOfficers();
+    this._clearRoadblocks(false);
+    this.roadblockCooldown = 0;
+  }
+
+  clearWantedSoft() {
+    this.clearWanted(true);
   }
 
   _clearOfficers() {
@@ -555,8 +645,27 @@ export class PoliceAI {
     this.officers = [];
   }
 
+  _clearRoadblocks(forceAll = false) {
+    for (let i = this.roadblockVehicles.length - 1; i >= 0; i--) {
+      const v = this.roadblockVehicles[i];
+      if (!forceAll && v.driver) {
+        this.roadblockVehicles.splice(i, 1);
+        continue;
+      }
+      const idx = this.allVehicles.indexOf(v);
+      if (idx !== -1) this.allVehicles.splice(idx, 1);
+      v.dispose();
+      this.roadblockVehicles.splice(i, 1);
+    }
+    for (let i = this.roadblockProps.length - 1; i >= 0; i--) {
+      this.scene.remove(this.roadblockProps[i].mesh);
+    }
+    this.roadblockProps.length = 0;
+  }
+
   reset() {
     this.clearWanted();
+    this._clearRoadblocks(true);
     for (const u of this.units) {
       const idx = this.allVehicles.indexOf(u.vehicle);
       if (idx !== -1) this.allVehicles.splice(idx, 1);
@@ -566,11 +675,11 @@ export class PoliceAI {
   }
 
   getLivingOfficers() {
-    const out = [];
+    this._livingOfficers.length = 0;
     for (let i = 0; i < this.officers.length; i++) {
-      if (this.officers[i].alive) out.push(this.officers[i]);
+      if (this.officers[i].alive) this._livingOfficers.push(this.officers[i]);
     }
-    return out;
+    return this._livingOfficers;
   }
 
   isAnyPoliceNear(x, z, radius = 32) {
@@ -593,7 +702,121 @@ export class PoliceAI {
     if (this.wantedStars === 1) return 1;
     if (this.wantedStars === 2) return 2;
     if (this.wantedStars === 3) return 3;
-    return 4;
+    if (this.wantedStars === 4) return 4;
+    return 5;
+  }
+
+  _buildRoadblockCone(x, z) {
+    const g = new THREE.Group();
+    const base = new THREE.Mesh(CONE_BASE_GEO, CONE_ORANGE_MAT);
+    base.position.y = 0.03;
+    const body = new THREE.Mesh(CONE_BODY_GEO, CONE_ORANGE_MAT);
+    body.position.y = 0.37;
+    body.castShadow = true;
+    const stripe = new THREE.Mesh(CONE_STRIPE_GEO, CONE_WHITE_MAT);
+    stripe.position.y = 0.41;
+    g.add(base, body, stripe);
+    g.position.set(x, 0.02, z);
+    this.scene.add(g);
+    return g;
+  }
+
+  _spawnRoadblock(player, collisions) {
+    const pVx = player.inVehicle ? player.inVehicle.vx : player.vx;
+    const pVz = player.inVehicle ? player.inVehicle.vz : player.vz;
+    const pSpd = Math.hypot(pVx, pVz);
+    const fwdX = pSpd > 1.5 ? pVx / pSpd : Math.sin(player.yaw);
+    const fwdZ = pSpd > 1.5 ? pVz / pSpd : Math.cos(player.yaw);
+
+    const projX = Math.max(WORLD_MIN + 24, Math.min(WORLD_MAX - 24, player.x + fwdX * 75));
+    const projZ = Math.max(WORLD_MIN + 24, Math.min(WORLD_MAX - 24, player.z + fwdZ * 75));
+
+    // Snap to nearest road axis (North-South ROAD_X or East-West ROAD_Z)
+    let bestRX = ROAD_X[6];
+    let bestDistX = Infinity;
+    for (let i = 1; i < ROAD_X.length - 1; i++) {
+      const d = Math.abs(projX - ROAD_X[i]);
+      if (d < bestDistX) {
+        bestDistX = d;
+        bestRX = ROAD_X[i];
+      }
+    }
+    let bestRZ = ROAD_Z[6];
+    let bestDistZ = Infinity;
+    for (let j = 1; j < ROAD_Z.length - 1; j++) {
+      const d = Math.abs(projZ - ROAD_Z[j]);
+      if (d < bestDistZ) {
+        bestDistZ = d;
+        bestRZ = ROAD_Z[j];
+      }
+    }
+
+    const alongZ = Math.abs(fwdZ) >= Math.abs(fwdX) ? bestDistX < 28 : bestDistX < bestDistZ;
+    const rbX = alongZ ? bestRX : projX;
+    const rbZ = alongZ ? projZ : bestRZ;
+
+    // Avoid spawning right on top of the player
+    if (Math.hypot(rbX - player.x, rbZ - player.z) < 40) return;
+
+    // Keep roadblock count bounded so old barricades don't accumulate
+    if (this.roadblockVehicles.length >= 4) {
+      this._clearRoadblocks(false);
+    }
+
+    // Approach direction from player to roadblock (so cones sit in front & officers stand behind)
+    const dirX = alongZ ? 0 : Math.sign(fwdX) || 1;
+    const dirZ = alongZ ? Math.sign(fwdZ) || 1 : 0;
+    const acrossX = alongZ ? 1 : 0;
+    const acrossZ = alongZ ? 0 : 1;
+
+    // 2 angled FPF patrol cars forming a barricade wedge across the road
+    const car1X = rbX - acrossX * 2.85;
+    const car1Z = rbZ - acrossZ * 2.85;
+    const car2X = rbX + acrossX * 2.85;
+    const car2Z = rbZ + acrossZ * 2.85;
+    const car1Yaw = alongZ ? Math.PI * 0.5 - 0.28 * dirZ : 0.28 * dirX;
+    const car2Yaw = alongZ ? -Math.PI * 0.5 + 0.28 * dirZ : Math.PI - 0.28 * dirX;
+
+    const car1 = new Vehicle(this.scene, 'police', car1X, car1Z, car1Yaw);
+    const car2 = new Vehicle(this.scene, 'police', car2X, car2Z, car2Yaw);
+    car1.sirenActive = true;
+    car2.sirenActive = true;
+    this.roadblockVehicles.push(car1, car2);
+    this.allVehicles.push(car1, car2);
+
+    // 3 bright orange/white smashable road cones in front of the FPF barricade
+    const coneFront = 4.6;
+    for (let c = -1; c <= 1; c++) {
+      const cx = rbX - dirX * coneFront + acrossX * (c * 2.35);
+      const cz = rbZ - dirZ * coneFront + acrossZ * (c * 2.35);
+      const mesh = this._buildRoadblockCone(cx, cz);
+      this.roadblockProps.push({
+        mesh,
+        x: cx,
+        y: 0.02,
+        z: cz,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        spinX: 0,
+        spinZ: 0,
+        hit: false,
+        settled: false
+      });
+    }
+
+    // 2 on-foot FPF officers positioned behind the patrol cars
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? -2.4 : 2.4;
+      const ox = rbX + dirX * 3.4 + acrossX * side;
+      const oz = rbZ + dirZ * 3.4 + acrossZ * side;
+      const res = collisions ? collisions.resolveCircle(ox, oz, 0.5) : { x: ox, z: oz };
+      const officer = new PoliceOfficer(this.scene, res.x, res.z, s * 0.35);
+      officer.fromRoadblock = true;
+      this.officers.push(officer);
+    }
+
+    this.roadblockCooldown = 32.0;
   }
 
   _pickNextRoleIdx() {
@@ -760,13 +983,129 @@ export class PoliceAI {
       for (let i = this.units.length - 1; i >= 0; i--) {
         const v = this.units[i].vehicle;
         v.sirenActive = false;
-        if (Math.hypot(v.x - player.x, v.z - player.z) > 120) {
+        if (v.driver !== player && Math.hypot(v.x - player.x, v.z - player.z) > 120) {
           const idx = this.allVehicles.indexOf(v);
           if (idx !== -1) this.allVehicles.splice(idx, 1);
           v.dispose();
           this.units.splice(i, 1);
         }
       }
+    }
+
+    // Reap exploded/abandoned FPF patrol cars so allVehicles & VRAM never leak!
+    for (let i = this.allVehicles.length - 1; i >= 0; i--) {
+      const v = this.allVehicles[i];
+      if (!v.isPolice || !v.exploded || v.driver === player || v === player.inVehicle) continue;
+      const distSq = (v.x - player.x) * (v.x - player.x) + (v.z - player.z) * (v.z - player.z);
+      if ((v.wreckAge > 20 && distSq > 50 * 50) || v.wreckAge > 45) {
+        const rbIdx = this.roadblockVehicles.indexOf(v);
+        if (rbIdx !== -1) this.roadblockVehicles.splice(rbIdx, 1);
+        this.allVehicles.splice(i, 1);
+        v.dispose();
+      }
+    }
+
+    // 4★ & 5★ FPF Roadblock Cooldown, Cleanup (>140m) & Tactical Spawn!
+    if (this.roadblockCooldown > 0) {
+      this.roadblockCooldown = Math.max(0, this.roadblockCooldown - dt);
+    }
+    for (let i = this.roadblockVehicles.length - 1; i >= 0; i--) {
+      const v = this.roadblockVehicles[i];
+      if (v.driver === player || v === player.inVehicle) {
+        this.roadblockVehicles.splice(i, 1);
+        continue;
+      }
+      const dxRb = v.x - player.x;
+      const dzRb = v.z - player.z;
+      if (dxRb * dxRb + dzRb * dzRb > 140 * 140) {
+        const idx = this.allVehicles.indexOf(v);
+        if (idx !== -1) this.allVehicles.splice(idx, 1);
+        v.dispose();
+        this.roadblockVehicles.splice(i, 1);
+      }
+    }
+    for (let i = this.roadblockProps.length - 1; i >= 0; i--) {
+      const c = this.roadblockProps[i];
+      const dxP = c.x - player.x;
+      const dzP = c.z - player.z;
+      if (dxP * dxP + dzP * dzP > 140 * 140) {
+        this.scene.remove(c.mesh);
+        this.roadblockProps.splice(i, 1);
+        continue;
+      }
+
+      if (!c.hit) {
+        for (let vi = 0; vi < this.allVehicles.length; vi++) {
+          const v = this.allVehicles[vi];
+          if (v.exploded) continue;
+          const spdSq = v.vx * v.vx + v.vz * v.vz;
+          if (spdSq <= 4.84) continue; // spd > 2.2
+          const cdx = c.x - v.x;
+          const cdz = c.z - v.z;
+          const hitR = v.halfW + 0.85;
+          if (cdx * cdx + cdz * cdz < hitR * hitR) {
+            const spd = Math.sqrt(spdSq);
+            const dLen = Math.hypot(cdx, cdz) || 1;
+            let lx = (v.vx / spd) * 0.72 + (cdx / dLen) * 0.45;
+            let lz = (v.vz / spd) * 0.72 + (cdz / dLen) * 0.45;
+            const lLen = Math.hypot(lx, lz) || 1;
+            lx /= lLen;
+            lz /= lLen;
+            const launchH = Math.min(24.0, 5.5 + spd * 1.15);
+            c.vx = lx * launchH + (Math.random() - 0.5) * 2.4;
+            c.vz = lz * launchH + (Math.random() - 0.5) * 2.4;
+            c.vy = Math.min(10.5, 3.6 + spd * 0.34);
+            c.spinX = (Math.random() > 0.5 ? 1 : -1) * (8.0 + Math.random() * 7.0);
+            c.spinZ = (Math.random() > 0.5 ? 1 : -1) * (8.0 + Math.random() * 7.0);
+            c.hit = true;
+            c.settled = false;
+            break;
+          }
+        }
+      } else if (!c.settled) {
+        c.vy -= 22.0 * dt;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.z += c.vz * dt;
+        c.mesh.rotation.x += c.spinX * dt;
+        c.mesh.rotation.z += c.spinZ * dt;
+
+        const floorY = 0.14;
+        if (c.y <= floorY) {
+          c.y = floorY;
+          if (c.vy < -2.2) {
+            c.vy = -c.vy * 0.42;
+            c.vx *= 0.68;
+            c.vz *= 0.68;
+            c.spinX *= 0.65;
+            c.spinZ *= 0.65;
+          } else {
+            c.vy = 0;
+            const drag = Math.exp(-7.5 * dt);
+            c.vx *= drag;
+            c.vz *= drag;
+            c.spinX *= drag;
+            c.spinZ *= drag;
+            if (c.vx * c.vx + c.vz * c.vz < 0.04) {
+              c.vx = 0;
+              c.vz = 0;
+              c.spinX = 0;
+              c.spinZ = 0;
+              c.settled = true;
+            }
+          }
+        }
+        c.mesh.position.set(c.x, c.y, c.z);
+      }
+    }
+    if (
+      this.wantedStars >= 4 &&
+      !this.isEvading &&
+      this.roadblockCooldown <= 0 &&
+      !player.inInterior &&
+      (!player.inVehicle || Math.hypot(player.inVehicle.vx, player.inVehicle.vz) > 4)
+    ) {
+      this._spawnRoadblock(player, collisions);
     }
 
     let closestPoliceDist = Infinity;
@@ -921,7 +1260,8 @@ export class PoliceAI {
         officerTackled = o;
       }
 
-      if ((!o.alive && o.deathTimer <= 0) || (o.alive && info.distToPlayer > 72)) {
+      const maxOfficerDist = o.fromRoadblock ? 145 : 72;
+      if ((!o.alive && o.deathTimer <= 0) || (o.alive && info.distToPlayer > maxOfficerDist)) {
         o.dispose();
         this.officers.splice(i, 1);
       }
@@ -959,6 +1299,7 @@ export class PoliceAI {
           this.justEscapedPolice = true;
           if (this.wantedStars === 0) {
             this._clearOfficers();
+            this._clearRoadblocks(false);
             for (const u of this.units) u.vehicle.sirenActive = false;
           }
         }
